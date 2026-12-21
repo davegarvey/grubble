@@ -63,12 +63,20 @@ inputs:
     description: 'Generate and maintain a CHANGELOG.md file'
     required: false
     default: 'false'
+  allow-major-on-zero:
+    description: 'Allow detected major bumps to promote 0.x.x to 1.0.0. When omitted, repository configuration (.versionrc.json) is preserved.'
+    required: false
+    default: ''
+  release-version:
+    description: 'Release an exact semver version (e.g., 1.0.0) via `grubble bump --version`. Skips commit bump calculation and works regardless of allowMajorOnZero.'
+    required: false
+    default: ''
   dry-run:
-    description: 'Check if bump is needed without making changes. Does not modify any files; exit code 0 in all non-error cases. Use --bump-type to detect whether a bump would occur.'
+    description: 'Check if bump is needed without making changes. Does not modify any files; exit code 0 in all non-error cases.'
     required: false
     default: 'false'
   bump-type-only:
-    description: 'Output only the bump type and exit (major, minor, patch, or none)'
+    description: 'Output only the effective bump type and exit (major, minor, patch, or none)'
     required: false
     default: 'false'
   branch:
@@ -104,8 +112,11 @@ outputs:
     description: 'The previous version number (empty in `release-from-pr` mode)'
     value: ${{ steps.bump.outputs.previous_version }}
   bump-type:
-    description: 'The type of version bump (major, minor, patch, none; empty in `release-from-pr` mode)'
+    description: 'The effective type of version bump (major, minor, patch, none; empty in `release-from-pr` mode)'
     value: ${{ steps.bump.outputs.bump_type }}
+  detected-bump-type:
+    description: 'The unadjusted detected bump type before 0.x.x clamping (major, minor, patch, none; empty in `release-from-pr` mode)'
+    value: ${{ steps.bump.outputs.detected_bump_type }}
   branch:
     description: 'The branch that was pushed to (auto-generated or user-specified; empty in `release-from-pr` mode)'
     value: ${{ steps.bump.outputs.branch }}
@@ -375,6 +386,8 @@ runs:
         IN_UPDATE_MAJOR_TAG: ${{ inputs.update-major-tag }}
         IN_UPDATE_MINOR_TAG: ${{ inputs.update-minor-tag }}
         IN_CHANGELOG: ${{ inputs.changelog }}
+        IN_ALLOW_MAJOR_ON_ZERO: ${{ inputs.allow-major-on-zero }}
+        IN_RELEASE_VERSION: ${{ inputs.release-version }}
         IN_DRY_RUN: ${{ inputs.dry-run }}
         IN_BUMP_TYPE_ONLY: ${{ inputs.bump-type-only }}
         IN_BRANCH: ${{ inputs.branch }}
@@ -382,30 +395,41 @@ runs:
       run: |
         # Inputs arrive through env and arguments are built as arrays, so
         # values containing spaces or quotes reach grubble unchanged.
-        # Flags that affect where the version is read from.
+        # Flags shared by preview and bump.
         CONFIG_ARGS=()
         [ -n "$IN_PRESET" ] && CONFIG_ARGS+=(--preset "$IN_PRESET")
         [ -n "$IN_TAG_PREFIX" ] && CONFIG_ARGS+=(--tag-prefix "$IN_TAG_PREFIX")
         [ -n "$IN_COMMIT_PREFIX" ] && CONFIG_ARGS+=(--commit-prefix "$IN_COMMIT_PREFIX")
         [ -n "$IN_PACKAGE_FILES" ] && CONFIG_ARGS+=(--package-files "$IN_PACKAGE_FILES")
+        [ "$IN_ALLOW_MAJOR_ON_ZERO" = "true" ] && CONFIG_ARGS+=(--allow-major-on-zero)
 
         # Handle bump-type-only mode first
         if [ "$IN_BUMP_TYPE_ONLY" = "true" ]; then
-          BUMP_TYPE=$("$GRUBBLE" --bump-type "${CONFIG_ARGS[@]}")
+          BUMP_TYPE=$("$GRUBBLE" preview --field bump-type "${CONFIG_ARGS[@]}")
           echo "$BUMP_TYPE"
           echo "bump_type=$BUMP_TYPE" >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
-        # Handle dry-run mode
+        # Handle dry-run mode with a single preview --output json invocation
         if [ "$IN_DRY_RUN" = "true" ]; then
-          "$GRUBBLE" --dry-run "${CONFIG_ARGS[@]}"
-          BUMP_TYPE=$("$GRUBBLE" --bump-type "${CONFIG_ARGS[@]}")
-          echo "bump_type=$BUMP_TYPE" >> "$GITHUB_OUTPUT"
+          RESULT=$("$GRUBBLE" preview --output json "${CONFIG_ARGS[@]}" | tr -d '\r')
+          echo "$RESULT"
+          NEW_VERSION=$(jq -r '.version' <<< "$RESULT" | tr -d '\r')
+          PREV=$(jq -r '.previous_version' <<< "$RESULT" | tr -d '\r')
+          BUMP_TYPE=$(jq -r '.bump_type' <<< "$RESULT" | tr -d '\r')
+          DETECTED_BUMP_TYPE=$(jq -r '.detected_bump_type' <<< "$RESULT" | tr -d '\r')
+          {
+            echo "version=$NEW_VERSION"
+            echo "previous_version=$PREV"
+            echo "bump_type=$BUMP_TYPE"
+            echo "detected_bump_type=$DETECTED_BUMP_TYPE"
+          } >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
         ARGS=("${CONFIG_ARGS[@]}")
+        [ -n "$IN_RELEASE_VERSION" ] && ARGS+=(--version "$IN_RELEASE_VERSION")
 
         # When create-pr is set without an explicit branch, the binary commits
         # locally (no --push), then the "Push release branch" step creates the
@@ -418,7 +442,6 @@ runs:
 
         [ "$IN_TAG" = "true" ] && ARGS+=(--tag)
         [ "$IN_RELEASE_NOTES" = "true" ] && ARGS+=(--release-notes)
-        [ "$IN_RAW" = "true" ] && ARGS+=(--raw)
         [ "$IN_QUIET" = "true" ] && ARGS+=(--quiet)
         [ -n "$IN_GIT_USER_NAME" ] && ARGS+=(--git-user-name "$IN_GIT_USER_NAME")
         [ -n "$IN_GIT_USER_EMAIL" ] && ARGS+=(--git-user-email "$IN_GIT_USER_EMAIL")
@@ -427,47 +450,56 @@ runs:
         [ "$IN_CHANGELOG" = "true" ] && ARGS+=(--changelog)
         [ -n "$IN_BRANCH" ] && ARGS+=(--git-branch "$IN_BRANCH")
 
-        # Run grubble. v5 contract: exit 0 = success (bumped or clean no-op),
-        # non-zero = error. set -e (default in composite action steps) handles
-        # the failure case automatically. Logs go to stderr; stdout carries
-        # only the JSON result.
-        RESULT=$("$GRUBBLE" "${ARGS[@]}" --output json | tr -d '\r')
+        # If legacy raw input is true, delegate to read-only preview.
+        if [ "$IN_RAW" = "true" ]; then
+          NEW_VERSION=$("$GRUBBLE" preview --field version "${CONFIG_ARGS[@]}" | tr -d '\r')
+          echo "$NEW_VERSION"
+          echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # Run grubble bump. v6 contract: exit 0 = success (bumped or clean no-op),
+        # non-zero = error. Logs go to stderr; stdout carries only JSON.
+        RESULT=$("$GRUBBLE" bump "${ARGS[@]}" --output json | tr -d '\r')
 
         if [ -n "$RESULT" ]; then
           echo "$RESULT"
           NEW_VERSION=$(jq -r '.version' <<< "$RESULT" | tr -d '\r')
           PREV=$(jq -r '.previous_version' <<< "$RESULT" | tr -d '\r')
           BUMP_TYPE=$(jq -r '.bump_type' <<< "$RESULT" | tr -d '\r')
+          DETECTED_BUMP_TYPE=$(jq -r '.detected_bump_type' <<< "$RESULT" | tr -d '\r')
           if [ "$PREV" = "null" ] || [ "$BUMP_TYPE" = "null" ]; then
             echo "::error::grubble did not report previous_version and bump_type. The binary is older than this Action; pin the Action and binary to the same release."
             exit 1
           fi
         else
           # Clean no-op: the binary emits no JSON payload. With nothing to
-          # bump, --raw prints the current version.
-          NEW_VERSION=$("$GRUBBLE" --raw "${CONFIG_ARGS[@]}" | tr -d '\r')
+          # bump, preview --field version prints the current version.
+          NEW_VERSION=$("$GRUBBLE" preview --field version "${CONFIG_ARGS[@]}" | tr -d '\r')
           PREV="$NEW_VERSION"
           BUMP_TYPE=none
+          DETECTED_BUMP_TYPE=none
         fi
 
         {
           echo "version=$NEW_VERSION"
           echo "previous_version=$PREV"
           echo "bump_type=$BUMP_TYPE"
+          echo "detected_bump_type=$DETECTED_BUMP_TYPE"
         } >> "$GITHUB_OUTPUT"
 
         # Branch output: explicit input > auto-generated release/v<NEW_VERSION> when create-pr is on
-        # and a bump happened > empty. The "Push release branch" and "Create release PR" steps read this.
+        # and a bump or explicit promotion happened > empty.
         if [ -n "$IN_BRANCH" ]; then
           echo "branch=$IN_BRANCH" >> "$GITHUB_OUTPUT"
-        elif [ "$IN_CREATE_PR" = "true" ] && [ "$BUMP_TYPE" != "none" ]; then
+        elif [ "$IN_CREATE_PR" = "true" ] && { [ "$BUMP_TYPE" != "none" ] || [ -n "$IN_RELEASE_VERSION" ]; }; then
           echo "branch=release/v${NEW_VERSION}" >> "$GITHUB_OUTPUT"
         else
           echo "branch=" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Push release branch
-      if: inputs.release-from-pr == '' && steps.bump.outputs.bump_type != 'none' && inputs.create-pr == 'true' && inputs.branch == '' && steps.bump.outputs.branch != ''
+      if: inputs.release-from-pr == '' && (steps.bump.outputs.bump_type != 'none' || inputs.release-version != '') && inputs.create-pr == 'true' && inputs.branch == '' && steps.bump.outputs.branch != ''
       shell: bash
       run: |
         BRANCH="${{ steps.bump.outputs.branch }}"
@@ -477,7 +509,7 @@ runs:
 
     - name: Create release PR
       id: pr
-      if: inputs.release-from-pr == '' && inputs.create-pr == 'true' && steps.bump.outputs.bump_type != 'none'
+      if: inputs.release-from-pr == '' && inputs.create-pr == 'true' && (steps.bump.outputs.bump_type != 'none' || inputs.release-version != '')
       env:
         GH_TOKEN: ${{ github.token }}
       shell: bash
@@ -521,7 +553,7 @@ runs:
         # Read-only resolution: query the GitHub API for the PR, validate the
         # head branch matches ^release/v\d+\.\d+\.\d+$ and the PR is merged,
         # and emit the tag spec as a JSON output. No commits, tags, or pushes.
-        SPEC=$("$GRUBBLE" --release-from-pr "${{ inputs.release-from-pr }}" --output json)
+        SPEC=$("$GRUBBLE" release-from-pr "${{ inputs.release-from-pr }}" --output json)
         echo "$SPEC"
 
         # Emit the spec as a multi-line output. The trailing newline on

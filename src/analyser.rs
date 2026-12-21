@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::versioner::Version;
 use regex::Regex;
 
 const BUMP_COMMIT_PREFIX: &str = "chore: bump version";
@@ -37,6 +38,19 @@ impl BumpType {
             (BumpType::Patch, _) | (_, BumpType::Patch) => BumpType::Patch,
             _ => BumpType::None,
         }
+    }
+}
+
+/// Adjust a detected bump type for initial-development (`0.x.x`) releases.
+///
+/// When `base.major == 0` and `allow_major_on_zero` is `false`, a detected
+/// `Major` bump is clamped to `Minor`. All other combinations pass through
+/// unchanged.
+pub fn effective_bump(detected: BumpType, base: &Version, allow_major_on_zero: bool) -> BumpType {
+    if detected == BumpType::Major && base.major == 0 && !allow_major_on_zero {
+        BumpType::Minor
+    } else {
+        detected
     }
 }
 
@@ -138,5 +152,69 @@ mod tests {
         let result = analyse_commits(&commits, &config);
 
         assert_eq!(result.bump, BumpType::Major);
+    }
+
+    #[test]
+    fn test_effective_bump_zero_major_default() {
+        let v = Version::new(0, 3, 2);
+        assert_eq!(effective_bump(BumpType::Patch, &v, false), BumpType::Patch);
+        assert_eq!(effective_bump(BumpType::Minor, &v, false), BumpType::Minor);
+        assert_eq!(effective_bump(BumpType::Major, &v, false), BumpType::Minor);
+        assert_eq!(effective_bump(BumpType::None, &v, false), BumpType::None);
+    }
+
+    #[test]
+    fn test_effective_bump_zero_major_opt_out() {
+        let v = Version::new(0, 3, 2);
+        assert_eq!(effective_bump(BumpType::Major, &v, true), BumpType::Major);
+    }
+
+    #[test]
+    fn test_effective_bump_zero_baseline() {
+        let v = Version::new(0, 0, 0);
+        assert_eq!(effective_bump(BumpType::Major, &v, false), BumpType::Minor);
+        assert_eq!(effective_bump(BumpType::Major, &v, true), BumpType::Major);
+    }
+
+    #[test]
+    fn test_effective_bump_nonzero_major() {
+        let v = Version::new(1, 3, 2);
+        assert_eq!(effective_bump(BumpType::Major, &v, false), BumpType::Major);
+        assert_eq!(effective_bump(BumpType::Major, &v, true), BumpType::Major);
+    }
+
+    #[test]
+    fn test_analyse_commits_custom_major_mapping_clamped() {
+        let mut config = Config::default();
+        config
+            .types
+            .insert("break".to_string(), "major".to_string());
+        let commits = vec!["break: drop endpoint".to_string()];
+        let result = analyse_commits(&commits, &config);
+        assert_eq!(result.bump, BumpType::Major);
+        assert_eq!(
+            effective_bump(result.bump, &Version::new(0, 2, 0), false),
+            BumpType::Minor
+        );
+        assert_eq!(
+            effective_bump(result.bump, &Version::new(0, 2, 0), true),
+            BumpType::Major
+        );
+    }
+
+    #[test]
+    fn test_analyse_commits_mixed_clamped() {
+        let commits = vec![
+            "fix: tiny fix".to_string(),
+            "feat: new thing".to_string(),
+            "feat!: breaking thing".to_string(),
+        ];
+        let config = Config::default();
+        let result = analyse_commits(&commits, &config);
+        assert_eq!(result.bump, BumpType::Major);
+        assert_eq!(
+            effective_bump(result.bump, &Version::new(0, 3, 2), false),
+            BumpType::Minor
+        );
     }
 }

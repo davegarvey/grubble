@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use std::process;
 
 mod analyser;
@@ -10,7 +10,7 @@ mod output;
 mod strategy;
 mod versioner;
 
-use analyser::{analyse_commits, BumpType};
+use analyser::{analyse_commits, effective_bump, BumpType};
 use config::Config;
 use error::{BumperError, BumperResult};
 use output::Output;
@@ -22,65 +22,92 @@ enum ExitCode {
     NoBump,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum PreviewField {
+    Version,
+    BumpType,
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "grubble", version)]
 #[command(
     about = "Automatic semantic versioning based on conventional commits",
     long_about = "Grubble - Automatic Semantic Versioning
 
-Grubble analyzes conventional commits since the last version tag and automatically
-bumps the semantic version accordingly.
+Grubble analyzes conventional commits since the last version tag and computes
+the next semantic version. By default, initial-development releases (0.x.x)
+clamp detected major bumps to minor unless allowMajorOnZero is enabled.
 
-Version Bump Rules:
-  - feat:        -> minor bump
-  - fix:         -> patch bump
-  - feat!: / !:  -> major bump (breaking change)
+Version Bump Rules (default):
+  - feat:         -> minor bump
+  - fix:          -> patch bump
+  - feat!: / !:   -> major bump (clamped to minor on 0.x.x by default)
+
+All non-error runs exit 0. Use `grubble preview --field bump-type` or
+`grubble preview --output json` to check whether a bump would occur.
 
 Common Usage:
-  grubble                    # Analyze and bump version
-  grubble --push --tag       # Bump and push to remote with tag
-  grubble --dry-run          # Check if bump is needed (exit 0 if yes, 1 if no)
-  grubble --bump-type        # Output bump type (major/minor/patch/none)
-  grubble --preset rust      # Use Rust Cargo.toml versioning
-  grubble --preset python    # Use Python pyproject.toml versioning
-  grubble --changelog        # Generate CHANGELOG.md
-  grubble --initial-version 0.1.0  # Override baseline for first release"
+  grubble preview                        # Preview next version and bump type
+  grubble preview --output json          # Machine-readable preview
+  grubble preview --field version        # Print only the next version string
+  grubble preview --field bump-type      # Print major/minor/patch/none
+  grubble bump --push --tag              # Bump, tag, and push
+  grubble bump --version 1.0.0 --tag     # Explicitly promote to 1.0.0
+  grubble release-from-pr 42             # Resolve a merged release PR
+  grubble changelog latest               # Print latest CHANGELOG.md entry
+  grubble config validate                # Validate .versionrc.json"
 )]
-struct Args {
-    /// Push changes to remote
-    #[arg(short, long)]
-    push: bool,
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
 
-    /// Force push changes to remote (uses --force-with-lease).
-    /// Useful when pushing a workflow-owned branch that may need to
-    /// overwrite a remote branch with a different history (e.g., when
-    /// re-creating a release branch from a newer main commit).
-    /// Requires --git-branch to be set.
-    #[arg(long, requires = "git_branch")]
-    force_push: bool,
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Calculate and apply a version bump, or release an explicit version
+    Bump(BumpArgs),
 
-    /// Push to this branch instead of HEAD (e.g., release/v0.35.0).
-    /// When set, uses `git push --set-upstream origin <branch>`.
-    /// The branch is created locally if it doesn't exist.
-    #[arg(long, default_value = "")]
-    git_branch: String,
+    /// Read-only preview of the next version and bump type
+    Preview(PreviewArgs),
 
-    /// Suppress commit list output
-    #[arg(short, long)]
-    quiet: bool,
+    /// Resolve a merged release PR to a tag spec for post-merge automation
+    ReleaseFromPr {
+        /// Pull request number to resolve
+        #[arg(value_name = "PR_NUMBER")]
+        pr_number: u32,
 
-    /// Create git tag for the version
-    #[arg(short, long)]
-    tag: bool,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = Output::Text)]
+        output: Output,
+    },
 
-    /// Include release notes in the git tag annotation
-    #[arg(short = 'r', long)]
-    release_notes: bool,
+    /// Read-only CHANGELOG.md utilities
+    Changelog {
+        #[command(subcommand)]
+        command: ChangelogCommand,
+    },
 
-    /// Output only the new version string (dry run, no changes)
-    #[arg(long)]
-    raw: bool,
+    /// Configuration utilities
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+}
 
+#[derive(Subcommand, Debug)]
+enum ChangelogCommand {
+    /// Print the latest entry from CHANGELOG.md (read-only)
+    Latest,
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigCommand {
+    /// Strictly validate .versionrc.json and exit without making changes
+    Validate,
+}
+
+#[derive(ClapArgs, Debug, Default)]
+struct SharedConfigArgs {
     /// Versioning strategy (node, rust, python, git)
     #[arg(long)]
     preset: Option<String>,
@@ -105,6 +132,55 @@ struct Args {
     #[arg(long)]
     git_user_email: Option<String>,
 
+    /// Allow detected major bumps to promote 0.x.x to 1.0.0
+    #[arg(long)]
+    allow_major_on_zero: bool,
+
+    /// Override the baseline version for first-release detection (default: 0.0.0).
+    /// Only valid when no semver tag is reachable from HEAD.
+    #[arg(long, value_name = "SEMVER")]
+    initial_version: Option<String>,
+}
+
+#[derive(ClapArgs, Debug)]
+struct BumpArgs {
+    #[command(flatten)]
+    shared: SharedConfigArgs,
+
+    /// Release this exact semver version, skipping commit bump calculation and
+    /// file-vs-tag sync logic. Works regardless of allowMajorOnZero.
+    #[arg(
+        long = "version",
+        value_name = "SEMVER",
+        conflicts_with = "initial_version"
+    )]
+    release_version: Option<String>,
+
+    /// Push changes to remote
+    #[arg(short, long)]
+    push: bool,
+
+    /// Force push changes to remote (uses --force-with-lease).
+    /// Requires --git-branch to be set.
+    #[arg(long, requires = "git_branch")]
+    force_push: bool,
+
+    /// Push to this branch instead of HEAD (e.g., release/v0.35.0).
+    #[arg(long, default_value = "")]
+    git_branch: String,
+
+    /// Suppress commit list output
+    #[arg(short, long)]
+    quiet: bool,
+
+    /// Create git tag for the version
+    #[arg(short, long)]
+    tag: bool,
+
+    /// Include release notes in the git tag annotation
+    #[arg(short = 'r', long)]
+    release_notes: bool,
+
     /// Update major version tag (e.g., v4 -> v4.x.x)
     #[arg(long)]
     update_major_tag: bool,
@@ -117,137 +193,44 @@ struct Args {
     #[arg(long)]
     changelog: bool,
 
-    /// Output the bump type (major, minor, patch, or none) and exit
-    #[arg(long)]
-    bump_type: bool,
-
-    /// Check if version bump is needed (exit 0 if bump needed, exit 1 if no bump)
-    /// Does not modify any files or create commits/tags
-    #[arg(long)]
-    dry_run: bool,
-
-    /// Output format. Only valid with --bump-type, --raw, or --release-from-pr.
+    /// Output format
     #[arg(long, value_enum, default_value_t = Output::Text)]
     output: Output,
-
-    /// Resolve a merged release PR to a tag spec for post-merge release
-    /// automation. Given a PR number, fetches the PR via the GitHub API
-    /// and emits the version, tag name, major tag name, merge commit SHA,
-    /// and PR body. Requires `GH_TOKEN` or `GITHUB_TOKEN` in the env.
-    #[arg(long, value_name = "PR_NUMBER", conflicts_with_all = ["bump_type", "raw", "dry_run"])]
-    release_from_pr: Option<u32>,
-
-    /// Read the latest entry from CHANGELOG.md and print it to stdout.
-    /// Pure read-only operation — no files are modified.
-    #[arg(long)]
-    changelog_entry: bool,
-
-    /// Validate .versionrc.json and exit without making changes
-    #[arg(long)]
-    validate_config: bool,
-
-    /// Write an exact version to the package file(s), skipping all bump/sync
-    /// logic. When combined with --changelog, generates a CHANGELOG entry
-    /// using commits since the last tag. No tag or push is created.
-    /// Mutually exclusive with --raw, --dry-run, --bump-type, --release-from-pr.
-    #[arg(
-        long,
-        value_name = "VERSION",
-        conflicts_with_all = ["raw", "dry_run", "bump_type", "release_from_pr"]
-    )]
-    release_version: Option<String>,
-
-    /// Override the baseline version for first-release detection (default: 0.0.0).
-    /// When no git tag exists, grubble scans all commits and bumps from 0.0.0.
-    /// Use this flag to start from a different version (e.g., "0.5.0").
-    /// Mutually exclusive with --release-version, --release-from-pr, and --changelog-entry.
-    #[arg(
-        long,
-        value_name = "SEMVER",
-        conflicts_with_all = ["release_version", "release_from_pr", "changelog_entry"]
-    )]
-    initial_version: Option<String>,
 }
 
-fn log(msg: &str, is_raw: bool) {
-    if !is_raw {
-        eprintln!("{}", msg);
-    }
-}
+#[derive(ClapArgs, Debug)]
+struct PreviewArgs {
+    #[command(flatten)]
+    shared: SharedConfigArgs,
 
-fn emit_raw(
-    version: &versioner::Version,
-    previous_version: &versioner::Version,
-    bump: BumpType,
-    preset: &str,
+    /// Output format (mutually exclusive with --field)
+    #[arg(long, value_enum, default_value_t = Output::Text, conflicts_with = "field")]
     output: Output,
-) {
-    if output == Output::Json {
-        let json = serde_json::json!({
-            "version": version.to_string(),
-            "previous_version": previous_version.to_string(),
-            "bump_type": bump.as_str(),
-            "preset": preset,
-        });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json).expect("failed to serialize raw JSON output")
-        );
-    } else {
-        println!("{}", version);
-    }
+
+    /// Print a single machine-readable field to stdout with no extra output
+    #[arg(long, value_enum, conflicts_with = "output")]
+    field: Option<PreviewField>,
+
+    /// Suppress commit list output
+    #[arg(short, long)]
+    quiet: bool,
 }
 
-fn run() -> BumperResult<ExitCode> {
-    let args = Args::parse();
+struct Baseline {
+    current_version: versioner::Version,
+    last_tag: Option<String>,
+    bump_base: versioner::Version,
+}
 
-    let is_bump_type = args.bump_type;
-    let is_dry_run = args.dry_run;
-    let is_raw = args.raw;
-    let output = args.output;
-
-    // Validate configuration without running any git or versioning logic.
-    if args.validate_config {
-        Config::load_strict()?;
-        println!("Configuration is valid");
-        return Ok(ExitCode::Ok);
-    }
-
-    // Handle --release-from-pr: resolves a merged release PR to a tag spec.
-    // This is used by the version workflow after a release PR is merged.
-    if let Some(pr_number) = args.release_from_pr {
-        run_release(pr_number, output)?;
-        return Ok(ExitCode::Ok);
-    }
-
-    // Handle --release-version: write an exact version, no bump/sync logic
-    if let Some(ref target_version_str) = args.release_version {
-        return run_release_version(target_version_str, &args, output);
-    }
-
-    // Handle --bump-type mode
-    if is_bump_type {
-        run_bump_type(&args, output)?;
-        return Ok(ExitCode::Ok);
-    }
-
-    // Handle --changelog-entry mode: read-only, no side effects
-    if args.changelog_entry {
-        let entry = changelog::read_latest_changelog_entry()?;
-        if !entry.is_empty() {
-            println!("{}", entry);
-        }
-        return Ok(ExitCode::Ok);
-    }
-
-    // Load config from file
+fn load_config(shared: &SharedConfigArgs, bump: Option<&BumpArgs>) -> BumperResult<Config> {
     let mut config = Config::load();
 
-    // Override with CLI arguments
-    if let Some(preset) = args.preset {
-        config.preset = preset;
+    if let Some(preset) = &shared.preset {
+        config.preset = preset.clone();
     }
-    if args.package_files.is_none() && config.package_files.is_empty() {
+    if let Some(package_files) = &shared.package_files {
+        config.package_files = package_files.split(',').map(|s| s.to_string()).collect();
+    } else if config.package_files.is_empty() {
         config.package_files = match config.preset.as_str() {
             "rust" => vec!["Cargo.toml".to_string()],
             "node" => vec!["package.json".to_string()],
@@ -256,105 +239,80 @@ fn run() -> BumperResult<ExitCode> {
             _ => vec!["package.json".to_string()],
         };
     }
-    if let Some(tag_prefix) = args.tag_prefix {
-        config.tag_prefix = tag_prefix;
+    if let Some(tag_prefix) = &shared.tag_prefix {
+        config.tag_prefix = tag_prefix.clone();
     }
-    if let Some(commit_prefix) = args.commit_prefix {
-        config.commit_prefix = commit_prefix;
+    if let Some(commit_prefix) = &shared.commit_prefix {
+        config.commit_prefix = commit_prefix.clone();
     }
-    if let Some(package_files) = args.package_files {
-        config.package_files = package_files.split(',').map(|s| s.to_string()).collect();
+    if let Some(git_user_name) = &shared.git_user_name {
+        config.git_user_name = Some(git_user_name.clone());
     }
-    if args.push {
-        config.push = true;
+    if let Some(git_user_email) = &shared.git_user_email {
+        config.git_user_email = Some(git_user_email.clone());
     }
-    if args.force_push {
-        config.force_push = true;
-    }
-    if args.tag {
-        config.tag = true;
-    }
-    if args.release_notes {
-        config.release_notes = true;
-    }
-    if let Some(git_user_name) = args.git_user_name {
-        config.git_user_name = Some(git_user_name);
-    }
-    if let Some(git_user_email) = args.git_user_email {
-        config.git_user_email = Some(git_user_email);
-    }
-    if args.update_major_tag {
-        config.update_major_tag = true;
-    }
-    if args.update_minor_tag {
-        config.update_minor_tag = true;
-    }
-    if args.changelog {
-        config.changelog = true;
+    if shared.allow_major_on_zero {
+        config.allow_major_on_zero = true;
     }
 
-    // --force-push requires --git-branch (manual check because --git-branch
-    // has a default value, so clap's `requires` attribute cannot enforce it)
-    if config.force_push && args.git_branch.is_empty() {
-        return Err(BumperError::InvalidConfig(
-            "--force-push requires --git-branch to be set. \
-             Use --git-branch <NAME> to specify the named branch to force-push."
-                .to_string(),
-        ));
+    if let Some(args) = bump {
+        if args.push {
+            config.push = true;
+        }
+        if args.force_push {
+            config.force_push = true;
+        }
+        if args.tag {
+            config.tag = true;
+        }
+        if args.release_notes {
+            config.release_notes = true;
+        }
+        if args.update_major_tag {
+            config.update_major_tag = true;
+        }
+        if args.update_minor_tag {
+            config.update_minor_tag = true;
+        }
+        if args.changelog {
+            config.changelog = true;
+        }
+        if config.force_push && args.git_branch.is_empty() {
+            return Err(BumperError::InvalidConfig(
+                "--force-push requires --git-branch to be set. \
+                 Use --git-branch <NAME> to specify the named branch to force-push."
+                    .to_string(),
+            ));
+        }
     }
 
-    let quiet = args.quiet;
+    Ok(config)
+}
 
-    // Force settings for raw mode
-    if is_raw {
-        config.raw = true;
-        config.push = false;
-        config.tag = false;
-    }
-
-    // Force settings for dry-run mode
-    if is_dry_run {
-        config.raw = true;
-        config.push = false;
-        config.tag = false;
-        config.changelog = false;
-        config.release_notes = false;
-    }
-
-    if config.release_notes && !config.tag {
-        log(
-            "Warning: --release-notes requires --tag to be effective.",
-            is_raw,
-        );
-    }
-
-    // Choose the identity for grubble's own commits and tags.
-    git::set_identity(
-        config.git_user_name.as_deref(),
-        config.git_user_email.as_deref(),
-    );
-
-    let strategy = load_strategy(&config);
-
+fn resolve_baseline(
+    config: &Config,
+    strategy: &dyn strategy::Strategy,
+    initial_version_arg: Option<&str>,
+    sync_if_behind: bool,
+    silent: bool,
+) -> BumperResult<Baseline> {
     let mut current_version = strategy.get_current_version()?;
-    log(&format!("Current version: {}", current_version), is_raw);
+    log(&format!("Current version: {}", current_version), silent);
 
-    let last_tag = git::get_last_tag()?;
+    let last_tag = git::get_last_tag(&config.tag_prefix)?;
     log(
         &format!("Last tag: {}", last_tag.as_deref().unwrap_or("none")),
-        is_raw,
+        silent,
     );
 
-    // Parse --initial-version if provided (validates semver format).
-    // When not set and no tag exists, defaults to 0.0.0.
-    let initial_version = if let Some(ref ver_str) = args.initial_version {
+    let initial_version = if let Some(ver_str) = initial_version_arg {
         let ver = versioner::Version::parse(ver_str)
-            .map_err(|_| BumperError::InvalidVersion(ver_str.clone()))?;
+            .map_err(|_| BumperError::InvalidVersion(ver_str.to_string()))?;
         if let Some(ref tag) = last_tag {
             return Err(BumperError::InvalidConfig(format!(
                 "A tag ({tag}) is already reachable from HEAD. \
                  --initial-version is only for repos with no previous tags. \
-                 Use --release-version instead."
+                 Use `grubble bump --version` instead."
             )));
         }
         Some(ver)
@@ -362,11 +320,9 @@ fn run() -> BumperResult<ExitCode> {
         None
     };
 
-    let last_tag_version = git::get_last_tag_version(&config)?;
+    let last_tag_version = git::get_last_tag_version(config)?;
 
-    // Validate the file/tag relationship before any work that could mask the state.
-    // Read-only modes are exempt: --raw and --dry-run are for inspection.
-    if !config.raw {
+    if sync_if_behind {
         if let Some(tag_ver) = last_tag_version {
             if config.preset != "git" {
                 if current_version > tag_ver {
@@ -376,14 +332,17 @@ fn run() -> BumperResult<ExitCode> {
                         .map(String::as_str)
                         .unwrap_or("(unknown)");
                     return Err(BumperError::InvalidConfig(format!(
-                        "package version {} (in {}) is ahead of latest tag v{}. \
+                        "package version {} (in {}) is ahead of latest tag {}{}. \
                          Refusing to bump.\n\n\
-                         To fix, align the file and tag. Either:\n  - revert {} to match the latest tag, or\n  - create the missing tag: git tag v{} && git push origin v{}",
+                         To fix, align the file and tag. Either:\n  - revert {} to match the latest tag, or\n  - create the missing tag: git tag {}{} && git push origin {}{}",
                         current_version,
                         file_path,
+                        config.tag_prefix,
                         tag_ver,
                         file_path,
+                        config.tag_prefix,
                         current_version,
+                        config.tag_prefix,
                         current_version
                     )));
                 }
@@ -393,16 +352,16 @@ fn run() -> BumperResult<ExitCode> {
                             "Package version {} is behind latest tag version {}, syncing...",
                             current_version, tag_ver
                         ),
-                        is_raw,
+                        silent,
                     );
                     let updated_files = strategy.update_files(&tag_ver)?;
                     if !updated_files.is_empty() {
                         git::commit_changes(
-                            &format!("v{}", tag_ver),
+                            &format!("{}{}", config.tag_prefix, tag_ver),
                             &updated_files,
                             "chore: sync package version",
                         )?;
-                        log(&format!("Synced package to version {}", tag_ver), is_raw);
+                        log(&format!("Synced package to version {}", tag_ver), silent);
                     }
                     current_version = tag_ver;
                 }
@@ -410,16 +369,43 @@ fn run() -> BumperResult<ExitCode> {
         }
     }
 
-    let commits = git::get_commits_since_tag(last_tag.as_deref())?;
+    let bump_base = if let Some(init) = initial_version {
+        init
+    } else if last_tag.is_some() {
+        current_version.clone()
+    } else {
+        versioner::Version::new(0, 0, 0)
+    };
 
-    if !quiet {
-        log("Commits to analyse:", is_raw);
-        for commit in &commits {
-            log(&format!("  - {}", commit), is_raw);
-        }
+    Ok(Baseline {
+        current_version,
+        last_tag,
+        bump_base,
+    })
+}
+
+fn log(msg: &str, silent: bool) {
+    if !silent {
+        eprintln!("{}", msg);
     }
+}
 
-    let release_notes_message = if config.release_notes && !commits.is_empty() {
+fn warn_floating_v0_tag(config: &Config, bump_base: &versioner::Version, silent: bool) {
+    if config.update_major_tag && bump_base.major == 0 && !config.allow_major_on_zero {
+        log(
+            &format!(
+                "Warning: updateMajorTag is enabled on {} (0.x.x) while allowMajorOnZero is false. \
+                 The floating {}0 tag will move across breaking changes. Consider disabling \
+                 updateMajorTag or pinning exact versions until 1.0.0.",
+                bump_base, config.tag_prefix
+            ),
+            silent,
+        );
+    }
+}
+
+fn build_release_notes(config: &Config, commits: &[String]) -> Option<String> {
+    if config.release_notes && !commits.is_empty() {
         Some(
             commits
                 .iter()
@@ -429,97 +415,35 @@ fn run() -> BumperResult<ExitCode> {
         )
     } else {
         None
-    };
-
-    if commits.is_empty() {
-        log("No commits since last tag.", is_raw);
-        if is_raw {
-            emit_raw(
-                &current_version,
-                &current_version,
-                BumpType::None,
-                &config.preset,
-                output,
-            );
-        }
-        return Ok(ExitCode::NoBump);
     }
+}
 
-    let analysis = analyse_commits(&commits, &config);
-    log(
-        &format!("Version bump: {}", analysis.bump.as_str().to_uppercase()),
-        is_raw,
-    );
-
-    if analysis.bump == BumpType::None {
-        log("No version bump required.", is_raw);
-        if is_raw {
-            emit_raw(
-                &current_version,
-                &current_version,
-                BumpType::None,
-                &config.preset,
-                output,
-            );
-        }
-        return Ok(ExitCode::NoBump);
-    }
-
-    log("Triggering commits:", is_raw);
-    if !is_raw {
-        for commit in &analysis.triggering_commits {
-            log(&format!("  - {}", commit), is_raw);
-        }
-    }
-
-    // Warn about unknown commit types
-    if !analysis.unknown_commits.is_empty() && !is_raw {
-        log("Warning: The following commits have unknown or unconfigured types and did not trigger a version bump:", is_raw);
-        for commit in &analysis.unknown_commits {
-            log(&format!("  - {}", commit), is_raw);
-        }
-        log("Consider configuring these types in .versionrc.json or using standard Conventional Commits types.", is_raw);
-    }
-
-    // When a tag exists, bump from the current (tag-synced) version.
-    // Otherwise, default to 0.0.0 or the --initial-version override.
-    let default_baseline = if last_tag.is_some() {
-        &current_version
-    } else {
-        &versioner::Version::new(0, 0, 0)
-    };
-    let bump_base = initial_version.as_ref().unwrap_or(default_baseline);
-    let new_version = bump_base.bump(analysis.bump);
-
-    if config.raw {
-        // --raw or --dry-run — don't modify files
-        emit_raw(
-            &new_version,
-            bump_base,
-            analysis.bump,
-            &config.preset,
-            output,
-        );
-        return Ok(ExitCode::Ok);
-    }
-
-    let updated_files = strategy.update_files(&new_version)?;
-    log(&format!("Updated to {}", new_version), is_raw);
-
-    // Generate changelog if enabled
-    if config.changelog {
-        changelog::generate_changelog_entry(&new_version, &commits, analysis.bump)?;
-        log("Updated CHANGELOG.md", is_raw);
-    }
+#[allow(clippy::too_many_arguments)]
+fn execute_release(
+    target_version: &versioner::Version,
+    previous_version: &versioner::Version,
+    commits: &[String],
+    bump: BumpType,
+    detected_bump: BumpType,
+    config: &Config,
+    strategy: &dyn strategy::Strategy,
+    git_branch: &str,
+    release_notes_message: Option<&str>,
+    output: Output,
+) -> BumperResult<()> {
+    let updated_files = strategy.update_files(target_version)?;
+    log(&format!("Updated to {}", target_version), false);
 
     let mut all_updated_files = updated_files.clone();
-    if config.changelog {
+    if config.changelog && !commits.is_empty() {
+        changelog::generate_changelog_entry(target_version, commits, bump)?;
+        log("Updated CHANGELOG.md", false);
         all_updated_files.push("CHANGELOG.md".to_string());
     }
 
     if !all_updated_files.is_empty() {
         git::commit_changes(
-            &new_version.to_string(),
+            &target_version.to_string(),
             &all_updated_files,
             &config.commit_prefix,
         )?;
@@ -527,15 +451,14 @@ fn run() -> BumperResult<ExitCode> {
 
     if config.tag {
         git::create_tag(
-            &new_version.to_string(),
+            &target_version.to_string(),
             &config.tag_prefix,
-            release_notes_message.as_deref(),
+            release_notes_message,
         )?;
 
-        // Update major/minor version tags if requested
         if config.update_major_tag || config.update_minor_tag {
             git::update_movable_tags(
-                &new_version,
+                target_version,
                 &config.tag_prefix,
                 config.update_major_tag,
                 config.update_minor_tag,
@@ -545,12 +468,9 @@ fn run() -> BumperResult<ExitCode> {
 
     if config.push {
         if config.force_push {
-            // --force-push requires --git-branch (validated above), so
-            // args.git_branch is guaranteed non-empty here.
-            git::push_branch(&args.git_branch, true)?;
-        } else if !args.git_branch.is_empty() {
-            // Named branch push (no force): use the consolidated helper.
-            git::push_branch(&args.git_branch, false)?;
+            git::push_branch(git_branch, true)?;
+        } else if !git_branch.is_empty() {
+            git::push_branch(git_branch, false)?;
         } else if config.update_major_tag || config.update_minor_tag {
             git::push_with_force_tags("")?;
         } else {
@@ -560,23 +480,21 @@ fn run() -> BumperResult<ExitCode> {
         if config.tag {
             actions.push("and tags");
         }
-        log(&format!("{}.", actions.join(" ")), is_raw);
-    } else {
-        // Only log if we effectively did something (commit or tag)
-        if !updated_files.is_empty() || config.tag {
-            let mut actions = vec!["Committed"];
-            if config.tag {
-                actions.push("and tagged");
-            }
-            log(&format!("{} locally.", actions.join(" ")), is_raw);
+        log(&format!("{}.", actions.join(" ")), false);
+    } else if !all_updated_files.is_empty() || config.tag {
+        let mut actions = vec!["Committed"];
+        if config.tag {
+            actions.push("and tagged");
         }
+        log(&format!("{} locally.", actions.join(" ")), false);
     }
 
     if output == Output::Json {
         let json = serde_json::json!({
-            "version": new_version.to_string(),
-            "previous_version": bump_base.to_string(),
-            "bump_type": analysis.bump.as_str(),
+            "version": target_version.to_string(),
+            "previous_version": previous_version.to_string(),
+            "bump_type": bump.as_str(),
+            "detected_bump_type": detected_bump.as_str(),
         });
         println!(
             "{}",
@@ -584,44 +502,18 @@ fn run() -> BumperResult<ExitCode> {
         );
     }
 
-    Ok(ExitCode::Ok)
+    Ok(())
 }
 
-/// Write an exact version to the package file(s), skipping all bump/sync logic.
-/// When --changelog is set, generates a CHANGELOG entry using commits since the
-/// last tag. No tag or push is created.
-fn run_release_version(
-    target_version_str: &str,
-    args: &Args,
-    output: Output,
-) -> BumperResult<ExitCode> {
-    let version = versioner::Version::parse(target_version_str)
-        .map_err(|_| BumperError::InvalidVersion(target_version_str.to_string()))?;
+fn run_bump(args: BumpArgs) -> BumperResult<ExitCode> {
+    let config = load_config(&args.shared, Some(&args))?;
 
-    let mut config = Config::load();
-
-    if let Some(preset) = &args.preset {
-        config.preset = preset.clone();
+    if config.release_notes && !config.tag {
+        log(
+            "Warning: --release-notes requires --tag to be effective.",
+            false,
+        );
     }
-    if args.package_files.is_none() && config.package_files.is_empty() {
-        config.package_files = match config.preset.as_str() {
-            "rust" => vec!["Cargo.toml".to_string()],
-            "node" => vec!["package.json".to_string()],
-            "python" => vec!["pyproject.toml".to_string()],
-            "git" => vec![],
-            _ => vec!["package.json".to_string()],
-        };
-    }
-    if let Some(commit_prefix) = &args.commit_prefix {
-        config.commit_prefix = commit_prefix.clone();
-    }
-    if let Some(git_user_name) = &args.git_user_name {
-        config.git_user_name = Some(git_user_name.clone());
-    }
-    if let Some(git_user_email) = &args.git_user_email {
-        config.git_user_email = Some(git_user_email.clone());
-    }
-    let do_changelog = args.changelog;
 
     git::set_identity(
         config.git_user_name.as_deref(),
@@ -630,114 +522,229 @@ fn run_release_version(
 
     let strategy = load_strategy(&config);
 
-    // Write the exact version to package files
-    let updated_files = strategy.update_files(&version)?;
-    let mut all_updated_files = updated_files.clone();
-
-    // Generate changelog entry if requested
-    if do_changelog {
-        let last_tag = git::get_last_tag()?;
+    // Explicit version promotion path: skips bump calculation and file/tag sync.
+    if let Some(ref target_version_str) = args.release_version {
+        let target_version = versioner::Version::parse(target_version_str)
+            .map_err(|_| BumperError::InvalidVersion(target_version_str.clone()))?;
+        let previous_version = strategy.get_current_version()?;
+        let last_tag = git::get_last_tag(&config.tag_prefix)?;
         let commits = git::get_commits_since_tag(last_tag.as_deref())?;
+        let release_notes_message = build_release_notes(&config, &commits);
 
-        if !commits.is_empty() {
-            changelog::generate_changelog_entry(&version, &commits, analyser::BumpType::None)?;
-            all_updated_files.push("CHANGELOG.md".to_string());
+        execute_release(
+            &target_version,
+            &previous_version,
+            &commits,
+            BumpType::None,
+            BumpType::None,
+            &config,
+            strategy.as_ref(),
+            &args.git_branch,
+            release_notes_message.as_deref(),
+            args.output,
+        )?;
+
+        return Ok(ExitCode::Ok);
+    }
+
+    let baseline = resolve_baseline(
+        &config,
+        strategy.as_ref(),
+        args.shared.initial_version.as_deref(),
+        true,
+        false,
+    )?;
+
+    warn_floating_v0_tag(&config, &baseline.bump_base, false);
+
+    let commits = git::get_commits_since_tag(baseline.last_tag.as_deref())?;
+
+    if !args.quiet {
+        log("Commits to analyse:", false);
+        for commit in &commits {
+            log(&format!("  - {}", commit), false);
         }
     }
 
-    // Commit changes
-    if !all_updated_files.is_empty() {
-        git::commit_changes(
-            &version.to_string(),
-            &all_updated_files,
-            &config.commit_prefix,
-        )?;
+    if commits.is_empty() {
+        log("No commits since last tag.", false);
+        return Ok(ExitCode::NoBump);
     }
 
-    // Emit output
-    if output == Output::Json {
-        let json = serde_json::json!({
-            "version": version.to_string(),
-        });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json).expect("failed to serialize JSON output")
+    let analysis = analyse_commits(&commits, &config);
+    let detected = analysis.bump;
+    let effective = effective_bump(detected, &baseline.bump_base, config.allow_major_on_zero);
+
+    if detected == BumpType::Major && effective == BumpType::Minor {
+        log(
+            "Initial development (0.x.x): clamping detected MAJOR bump to MINOR (set allowMajorOnZero: true or --allow-major-on-zero to promote to 1.0.0).",
+            false,
         );
-    } else {
-        println!("{}", version);
     }
+
+    log(
+        &format!("Version bump: {}", effective.as_str().to_uppercase()),
+        false,
+    );
+
+    if effective == BumpType::None {
+        log("No version bump required.", false);
+        return Ok(ExitCode::NoBump);
+    }
+
+    log("Triggering commits:", false);
+    for commit in &analysis.triggering_commits {
+        log(&format!("  - {}", commit), false);
+    }
+
+    if !analysis.unknown_commits.is_empty() {
+        log("Warning: The following commits have unknown or unconfigured types and did not trigger a version bump:", false);
+        for commit in &analysis.unknown_commits {
+            log(&format!("  - {}", commit), false);
+        }
+        log(
+            "Consider configuring these types in .versionrc.json or using standard Conventional Commits types.",
+            false,
+        );
+    }
+
+    let new_version = baseline.bump_base.bump(effective);
+    let release_notes_message = build_release_notes(&config, &commits);
+
+    execute_release(
+        &new_version,
+        &baseline.bump_base,
+        &commits,
+        effective,
+        detected,
+        &config,
+        strategy.as_ref(),
+        &args.git_branch,
+        release_notes_message.as_deref(),
+        args.output,
+    )?;
 
     Ok(ExitCode::Ok)
 }
 
-fn run_bump_type(args: &Args, output: Output) -> BumperResult<()> {
-    let mut config = Config::load();
+fn run_preview(args: PreviewArgs) -> BumperResult<()> {
+    let config = load_config(&args.shared, None)?;
+    let silent = args.field.is_some();
+    let strategy = load_strategy(&config);
 
-    if let Some(preset) = &args.preset {
-        config.preset = preset.clone();
-    }
-    if args.package_files.is_none() && config.package_files.is_empty() {
-        config.package_files = match config.preset.as_str() {
-            "rust" => vec!["Cargo.toml".to_string()],
-            "node" => vec!["package.json".to_string()],
-            "python" => vec!["pyproject.toml".to_string()],
-            "git" => vec![],
-            _ => vec!["package.json".to_string()],
-        };
-    }
-    if let Some(tag_prefix) = &args.tag_prefix {
-        config.tag_prefix = tag_prefix.clone();
-    }
-    if let Some(package_files) = &args.package_files {
-        config.package_files = package_files.split(',').map(|s| s.to_string()).collect();
-    }
+    let baseline = resolve_baseline(
+        &config,
+        strategy.as_ref(),
+        args.shared.initial_version.as_deref(),
+        false,
+        silent,
+    )?;
 
-    // --initial-version validates semver format and errors if a tag already exists
-    if let Some(ref ver_str) = args.initial_version {
-        versioner::Version::parse(ver_str)
-            .map_err(|_| BumperError::InvalidVersion(ver_str.clone()))?;
-        let last_tag = git::get_last_tag()?;
-        if let Some(ref tag) = last_tag {
-            return Err(BumperError::InvalidConfig(format!(
-                "A tag ({tag}) is already reachable from HEAD. \
-                 --initial-version is only for repos with no previous tags. \
-                 Use --release-version instead."
-            )));
+    warn_floating_v0_tag(&config, &baseline.bump_base, silent);
+
+    let commits = git::get_commits_since_tag(baseline.last_tag.as_deref())?;
+
+    if !args.quiet && !silent {
+        log("Commits to analyse:", false);
+        for commit in &commits {
+            log(&format!("  - {}", commit), false);
         }
     }
 
-    let strategy = load_strategy(&config);
-    let current_version = strategy.get_current_version()?;
+    let analysis = analyse_commits(&commits, &config);
+    let detected = analysis.bump;
+    let effective = effective_bump(detected, &baseline.bump_base, config.allow_major_on_zero);
+    let new_version = baseline.bump_base.bump(effective);
 
-    let last_tag = git::get_last_tag()?;
-    // When no tag exists, get_commits_since_tag(None) scans all commits.
-    // --initial-version is optional — it only overrides the 0.0.0 default baseline.
-    let commits = git::get_commits_since_tag(last_tag.as_deref())?;
+    if detected == BumpType::Major && effective == BumpType::Minor {
+        log(
+            "Initial development (0.x.x): clamping detected MAJOR bump to MINOR (set allowMajorOnZero: true or --allow-major-on-zero to promote to 1.0.0).",
+            silent,
+        );
+    }
 
-    if output == Output::Json {
-        let analysis = analyse_commits(&commits, &config);
+    if let Some(field) = args.field {
+        match field {
+            PreviewField::Version => println!("{}", new_version),
+            PreviewField::BumpType => println!("{}", effective.as_str()),
+        }
+        return Ok(());
+    }
+
+    if args.output == Output::Json {
         let json = serde_json::json!({
-            "bump_type": analysis.bump.as_str(),
-            "current_version": current_version.to_string(),
+            "version": new_version.to_string(),
+            "previous_version": baseline.bump_base.to_string(),
+            "bump_type": effective.as_str(),
+            "detected_bump_type": detected.as_str(),
+            "preset": config.preset,
             "triggering_commits": analysis.triggering_commits,
             "unknown_commits": analysis.unknown_commits,
         });
         println!(
             "{}",
-            serde_json::to_string_pretty(&json).expect("failed to serialize bump-type JSON output")
+            serde_json::to_string_pretty(&json).expect("failed to serialize preview JSON output")
         );
         return Ok(());
     }
 
-    if commits.is_empty() {
-        println!("none");
-        return Ok(());
+    if effective == BumpType::None {
+        log("No version bump required.", false);
+        println!("{}", baseline.bump_base);
+    } else {
+        log(
+            &format!("Version bump: {}", effective.as_str().to_uppercase()),
+            false,
+        );
+        if detected != effective {
+            log(
+                &format!("Detected bump: {}", detected.as_str().to_uppercase()),
+                false,
+            );
+        }
+        log(
+            &format!("Next version: {} -> {}", baseline.bump_base, new_version),
+            false,
+        );
+        println!("{}", new_version);
     }
 
-    let analysis = analyse_commits(&commits, &config);
-    println!("{}", analysis.bump.as_str());
+    // Keep baseline.current_version used consistently in logs above.
+    let _ = baseline.current_version;
 
     Ok(())
+}
+
+fn run() -> BumperResult<ExitCode> {
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Bump(args) => run_bump(args),
+        Commands::Preview(args) => {
+            run_preview(args)?;
+            Ok(ExitCode::Ok)
+        }
+        Commands::ReleaseFromPr { pr_number, output } => {
+            run_release(pr_number, output)?;
+            Ok(ExitCode::Ok)
+        }
+        Commands::Changelog {
+            command: ChangelogCommand::Latest,
+        } => {
+            let entry = changelog::read_latest_changelog_entry()?;
+            if !entry.is_empty() {
+                println!("{}", entry);
+            }
+            Ok(ExitCode::Ok)
+        }
+        Commands::Config {
+            command: ConfigCommand::Validate,
+        } => {
+            Config::load_strict()?;
+            println!("Configuration is valid");
+            Ok(ExitCode::Ok)
+        }
+    }
 }
 
 fn main() {
@@ -754,9 +761,7 @@ fn main() {
 /// Parses a release branch name like `release/v5.2.1` into a `Version`.
 /// Returns `None` if the branch name does not match the expected pattern.
 fn parse_release_branch(branch: &str) -> Option<versioner::Version> {
-    // Strip an optional leading "release/" prefix.
     let version_str = branch.strip_prefix("release/").unwrap_or(branch);
-    // Must be just the version with no other suffix.
     let prefix = "v";
     let stripped = version_str.strip_prefix(prefix).unwrap_or(version_str);
     versioner::Version::parse(stripped).ok()
@@ -767,20 +772,15 @@ fn parse_release_branch(branch: &str) -> Option<versioner::Version> {
 fn run_release(pr_number: u32, output: Output) -> BumperResult<()> {
     use std::process::Command;
 
-    // Require a GitHub token in the env.
     let token = std::env::var("GH_TOKEN")
         .ok()
         .or_else(|| std::env::var("GITHUB_TOKEN").ok())
         .ok_or_else(|| {
             BumperError::InvalidConfig(
-                "--release-from-pr requires GH_TOKEN or GITHUB_TOKEN in the environment"
-                    .to_string(),
+                "release-from-pr requires GH_TOKEN or GITHUB_TOKEN in the environment".to_string(),
             )
         })?;
 
-    // Use `gh api` to fetch the PR. We could use reqwest directly, but `gh`
-    // is already a dependency in the workflow environment and avoids adding
-    // a new HTTP crate.
     let output_json = Command::new("gh")
         .args([
             "api",
@@ -803,7 +803,6 @@ fn run_release(pr_number: u32, output: Output) -> BumperResult<()> {
     let pr: serde_json::Value = serde_json::from_slice(&output_json.stdout)
         .map_err(|e| BumperError::InvalidConfig(format!("Failed to parse PR JSON: {}", e)))?;
 
-    // Validate the PR is merged.
     let merged = pr.get("merged").and_then(|v| v.as_bool()).unwrap_or(false);
     if !merged {
         return Err(BumperError::InvalidConfig(format!(
@@ -812,14 +811,12 @@ fn run_release(pr_number: u32, output: Output) -> BumperResult<()> {
         )));
     }
 
-    // Extract the head branch name.
     let head_ref = pr
         .get("head")
         .and_then(|h| h.get("ref"))
         .and_then(|r| r.as_str())
         .ok_or_else(|| BumperError::InvalidConfig(format!("PR #{} has no head.ref", pr_number)))?;
 
-    // Parse the version from the head branch.
     let version = parse_release_branch(head_ref).ok_or_else(|| {
         BumperError::InvalidConfig(format!(
             "PR #{} head branch '{}' does not match release/v<semver>",
@@ -827,7 +824,6 @@ fn run_release(pr_number: u32, output: Output) -> BumperResult<()> {
         ))
     })?;
 
-    // Extract the merge commit SHA.
     let merge_commit_sha = pr
         .get("merge_commit_sha")
         .and_then(|s| s.as_str())
@@ -899,5 +895,17 @@ mod tests {
         assert!(parse_release_branch("feature-x").is_none());
         assert!(parse_release_branch("release/v").is_none());
         assert!(parse_release_branch("").is_none());
+    }
+
+    #[test]
+    fn cli_version_and_bump_version_flag_coexist() {
+        let cli = Cli::try_parse_from(["grubble", "bump", "--version", "1.0.0"]).unwrap();
+        match cli.command {
+            Commands::Bump(args) => assert_eq!(args.release_version.as_deref(), Some("1.0.0")),
+            _ => panic!("expected Bump subcommand"),
+        }
+        assert!(Cli::try_parse_from(["grubble", "--bump-type"]).is_err());
+        assert!(Cli::try_parse_from(["grubble", "--dry-run"]).is_err());
+        assert!(Cli::try_parse_from(["grubble", "--release-version", "1.0.0"]).is_err());
     }
 }

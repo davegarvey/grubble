@@ -247,3 +247,39 @@ The recommended pattern is the canonical **release-please** flow described above
 The Action masks the token in logs and rewrites the remote URL with it before grubble runs. The token must have push access and bypass privileges for the protected branch — typically a GitHub App installation token or a fine-grained PAT with `contents: write`.
 
 **Prefer the release-please flow whenever possible.** Bypassing branch protection skips required reviews and status checks, which undermines the protections you set up. The bypass token should be a last resort, not a default.
+
+## Promoting from `0.x.x` to `1.0.0`
+
+By default, initial-development releases stay within `0.x.x` (`allowMajorOnZero: false`). To graduate to `1.0.0` through a reviewed release PR without changing `.versionrc.json`, add a manual `workflow_dispatch` input that passes `release-version` to the Action:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      release-version:
+        description: 'Explicit version to release (e.g. 1.0.0)'
+        required: false
+        default: ''
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: davegarvey/grubble@v6
+        with:
+          release-version: ${{ inputs.release-version }}
+          push: 'true'
+          create-pr: 'true'
+          changelog: 'true'
+```
+
+This works even when there are no bump-triggering commits since the last tag. Once `1.0.0` is released, normal major increments (`1.x.x` → `2.0.0`) apply automatically with no configuration change.
+
+Alternatively, set `"allowMajorOnZero": true` in `.versionrc.json` (or `allow-major-on-zero: 'true'` in the Action) if you want the next detected major bump to advance from `0.x.x` to `1.0.0` automatically.

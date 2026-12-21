@@ -38,31 +38,46 @@ fn run_git_command(args: &[&str]) -> BumperResult<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-pub fn get_last_tag() -> BumperResult<Option<String>> {
-    // Only match full semver tags (vX.Y.Z), excluding floating major/minor
-    // tags (v5, v4.1) that GitHub Actions uses for version references.
-    let pattern = "v[0-9]*.[0-9]*.[0-9]*";
-    match run_git_command(&["describe", "--tags", "--abbrev=0", "--match", pattern]) {
-        Ok(tag) if !tag.is_empty() => Ok(Some(tag)),
-        Ok(_) => Ok(None),
-        Err(_) => Ok(None), // No tags exist yet
-    }
-}
+/// Return the most recent reachable full semver tag matching `tag_prefix`
+/// (e.g., `v5.2.0`, `release-0.4.0`). Excludes floating major/minor tags
+/// (e.g., `v5`, `v4.1`) that GitHub Actions uses for version references.
+/// When multiple semver tags point to the same commit (e.g., `v0.9.4` and
+/// an explicit `v1.0.0` promotion on HEAD), the highest semver tag wins.
+pub fn get_last_tag(tag_prefix: &str) -> BumperResult<Option<String>> {
+    let pattern = format!("{}[0-9]*.[0-9]*.[0-9]*", tag_prefix);
+    let described =
+        match run_git_command(&["describe", "--tags", "--abbrev=0", "--match", &pattern]) {
+            Ok(tag) if !tag.is_empty() => Some(tag),
+            _ => None,
+        };
 
-/// Like get_last_tag but only considers full semver tags matching the configured
-/// prefix (e.g., v5.2.0, v4.9.4). Excludes floating major/minor tags (v5, v4)
-/// that GitHub Actions uses for version references but aren't valid semver.
-fn get_last_semver_tag(config: &Config) -> BumperResult<Option<String>> {
-    let pattern = format!("{}[0-9]*.[0-9]*.[0-9]*", config.tag_prefix);
-    match run_git_command(&["describe", "--tags", "--abbrev=0", "--match", &pattern]) {
-        Ok(tag) if !tag.is_empty() => Ok(Some(tag)),
-        Ok(_) => Ok(None),
-        Err(_) => Ok(None),
+    let Some(base_tag) = described else {
+        return Ok(None);
+    };
+
+    // If multiple matching semver tags point to the same commit as `base_tag`,
+    // pick the highest parsed semver so explicit promotions on HEAD win.
+    if let Ok(co_located) = run_git_command(&["tag", "--points-at", &base_tag, "--list", &pattern])
+    {
+        let mut best: Option<(Version, String)> = None;
+        for tag in co_located.lines().filter(|l| !l.is_empty()) {
+            let ver_str = tag.strip_prefix(tag_prefix).unwrap_or(tag);
+            if let Ok(ver) = Version::parse(ver_str) {
+                if best.as_ref().is_none_or(|(b, _)| ver > *b) {
+                    best = Some((ver, tag.to_string()));
+                }
+            }
+        }
+        if let Some((_, tag)) = best {
+            return Ok(Some(tag));
+        }
     }
+
+    Ok(Some(base_tag))
 }
 
 pub fn get_last_tag_version(config: &Config) -> BumperResult<Option<Version>> {
-    let last_tag = get_last_semver_tag(config)?;
+    let last_tag = get_last_tag(&config.tag_prefix)?;
 
     if let Some(tag) = last_tag {
         let prefix = &config.tag_prefix;

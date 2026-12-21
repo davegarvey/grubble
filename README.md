@@ -14,12 +14,12 @@ Grubble uses Git tags as the version source by default. The built-in file-backed
 
 Grubble reads your commit history, applies conventional commit rules, and bumps the version in one command:
 
-- `feat:` → minor, `fix:` → patch, `!` / `BREAKING CHANGE` → major
+- `feat:` → minor, `fix:` → patch, `!` / `BREAKING CHANGE` → major (`0.x.x` clamps major → minor by default)
 - Uses `vX.Y.Z` Git tags as the default version source
 - Optionally writes the new version to `Cargo.toml` or `package.json`
 - Optionally generates a `CHANGELOG.md` (Keep a Changelog format)
-- Cuts and pushes tags, including floating `v4` / `v4.1` tags for GitHub Actions
-- Plays well with AI agents that emit conventional commits — see [`.github/prompts/sc.prompt.md`](.github/prompts/sc.prompt.md)
+- Cuts and pushes tags, including floating `v6` / `v6.1` tags for GitHub Actions
+- Plays well with AI agents that emit conventional commits — see [`.github/prompts/sc.prompt.md`](.github/prompts/sc.prompt.md) and the reusable [Grubble Agent Skill](.agents/skills/grubble/SKILL.md)
 
 ## Quick Start
 
@@ -32,11 +32,20 @@ git commit -m "feat: add login"
 git commit -m "fix: handle empty input"
 
 # Preview the next version
-grubble --dry-run
+grubble preview
 
 # Release
-grubble --push --tag
+grubble bump --push --tag
 ```
+
+## Graduating from `0.x.x` to `1.0.0`
+
+By default, breaking commits keep initial-development projects within `0.x.x` (e.g., `0.3.2` + `feat!:` → `0.4.0`) while preserving breaking markers in changelogs. Once the project is ready for a stable release, there are two supported routes to `1.0.0`:
+
+1. **Deliberate promotion (recommended):** Run `grubble bump --version 1.0.0 --tag` (or pass `release-version: '1.0.0'` in the GitHub Action, preferably with `create-pr: 'true'` for a reviewed release PR). Works with `allowMajorOnZero: false` and even when there are no bump-triggering commits. Do not edit only a package manifest — Git tags are the default version source.
+2. **Automatic promotion:** Set `"allowMajorOnZero": true` in `.versionrc.json` (or pass `--allow-major-on-zero` / Action input `allow-major-on-zero: 'true'`). The next detected major bump advances `0.x.x` → `1.0.0`. Enabling this option does not itself trigger a release.
+
+After either route, normal major increments (`1.x.x` → `2.0.0`) apply automatically regardless of `allowMajorOnZero`.
 
 For CI on a protected branch, see the [release-please flow](docs/release-workflow.md).
 
@@ -86,16 +95,17 @@ cargo build --release
 ### GitHub Action
 
 ```yaml
-- uses: davegarvey/grubble@v5
+- uses: davegarvey/grubble@v6
 ```
 
-The Action exposes three outputs:
+The Action exposes these outputs:
 
 | Output | Description |
 | --- | --- |
 | `version` | The new version (e.g. `1.2.3`). |
 | `previous-version` | The version before the bump. |
-| `bump-type` | One of `major`, `minor`, `patch`, `none`. |
+| `bump-type` | Effective bump type: `major`, `minor`, `patch`, or `none`. |
+| `detected-bump-type` | Unadjusted detected bump type before `0.x.x` clamping. |
 
 When no bump is needed, the Action exits cleanly with `bump-type=none`.
 
@@ -104,14 +114,16 @@ The Action downloads the release binary that matches its own version. To use a b
 ## Usage
 
 ```bash
-grubble                         # bump based on commits since the last tag
-grubble --push                  # push the bump commit
-grubble --tag                   # create a git tag
-grubble --changelog             # generate or update CHANGELOG.md
-grubble --dry-run               # preview the bump without applying it
-grubble --bump-type             # print major | minor | patch | none
-grubble --changelog-entry       # print the latest CHANGELOG entry
-grubble --release-from-pr 79    # resolve a merged release PR to a tag spec
+grubble preview                        # preview the next version and bump type
+grubble preview --output json          # machine-readable preview with detected_bump_type
+grubble preview --field version        # print only the predicted version string
+grubble preview --field bump-type      # print effective major | minor | patch | none
+grubble bump --push --tag              # bump based on commits since the last tag
+grubble bump --changelog               # generate or update CHANGELOG.md
+grubble bump --version 1.0.0 --tag     # explicitly promote to 1.0.0
+grubble changelog latest               # print the latest CHANGELOG entry
+grubble release-from-pr 79             # resolve a merged release PR to a tag spec
+grubble config validate                # strictly validate .versionrc.json
 ```
 
 Full flag reference in [docs/cli.md](docs/cli.md).
@@ -127,6 +139,7 @@ Configuration in [docs/configuration.md](docs/configuration.md).
 | Release workflow | [docs/release-workflow.md](docs/release-workflow.md) |
 | Best practices | [docs/best-practices.md](docs/best-practices.md) |
 | CI/CD patterns | [docs/ci-cd-patterns.md](docs/ci-cd-patterns.md) |
+| Migration from v5 | [docs/migration-v5.md](docs/migration-v5.md) |
 | Migration from v4 | [docs/migration-v4.md](docs/migration-v4.md) |
 | Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
 
@@ -140,4 +153,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, commit guidelines,
 
 ## For AI Users
 
-This tool is built for AI-generated commits that follow the conventional commit format. See [`.github/prompts/sc.prompt.md`](.github/prompts/sc.prompt.md) for a prompt that produces commits compatible with grubble.
+This tool is built for AI-generated commits that follow the conventional commit format:
+
+- Reusable skill for consuming repositories: [`.agents/skills/grubble/SKILL.md`](.agents/skills/grubble/SKILL.md)
+- Conventional commit prompt: [`.github/prompts/sc.prompt.md`](.github/prompts/sc.prompt.md)

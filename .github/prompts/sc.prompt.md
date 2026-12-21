@@ -40,7 +40,8 @@ Evaluate changed files in the repository and create commits following the Conven
 
 - `fix` type commits translate to PATCH releases.
 - `feat` type commits translate to MINOR releases.
-- Commits with `BREAKING CHANGE` translate to MAJOR releases.
+- Commits with `BREAKING CHANGE` or `!` translate to MAJOR releases on `1.0.0+`.
+- While a project is on `0.x.x`, continue marking breaking changes accurately with `!` or `BREAKING CHANGE:`. Grubble clamps detected major bumps to minor by default (`allowMajorOnZero: false`) and preserves breaking markers in changelogs. Never infer authorization to promote a project to `1.0.0` (or enable `allowMajorOnZero`) from breaking commits alone.
 
 ## Workflow
 

@@ -55,8 +55,10 @@ pub struct Config {
     #[serde(default)]
     pub changelog: bool,
 
-    #[serde(skip)]
-    pub raw: bool,
+    /// Allow detected major bumps to promote 0.x.x to 1.0.0.
+    /// Defaults to false so initial-development releases stay within 0.x.x.
+    #[serde(default)]
+    pub allow_major_on_zero: bool,
 }
 
 fn default_package_files() -> Vec<String> {
@@ -107,7 +109,7 @@ impl Default for Config {
             update_major_tag: false,
             update_minor_tag: false,
             changelog: false,
-            raw: false,
+            allow_major_on_zero: false,
         }
     }
 }
@@ -172,5 +174,16 @@ mod tests {
             config.package_files,
             vec!["pyproject.toml", "agentflow/main.py"]
         );
+        assert!(!config.allow_major_on_zero);
+    }
+
+    #[test]
+    fn loads_allow_major_on_zero_from_config() {
+        let config_file = NamedTempFile::new().unwrap();
+        fs::write(config_file.path(), r#"{ "allowMajorOnZero": true }"#).unwrap();
+
+        let config = Config::load_from_path(config_file.path());
+
+        assert!(config.allow_major_on_zero);
     }
 }
