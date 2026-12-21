@@ -87,7 +87,8 @@ fn generate_changelog_entry_at_path(
 
         if let Some(captures) = commit_regex.captures(commit) {
             let commit_type = captures.get(1).map(|m| m.as_str()).unwrap_or("");
-            let has_breaking = captures.get(2).map(|m| m.as_str()).unwrap_or("") == "!";
+            let has_exclamation = captures.get(2).map(|m| m.as_str()).unwrap_or("") == "!";
+            let has_breaking = has_exclamation || commit.to_lowercase().contains("breaking change");
             let description = captures.get(3).map(|m| m.as_str()).unwrap_or(commit);
 
             // Breaking changes go under Changed (or Removed if it's a removal)
@@ -364,6 +365,24 @@ mod tests {
         assert!(content.contains("**BREAKING:** breaking change"));
         assert!(content.contains("### Fixed"));
         assert!(content.contains("- normal fix"));
+    }
+
+    #[test]
+    fn test_generate_changelog_entry_with_breaking_change_text() {
+        let temp_dir = TempDir::new().unwrap();
+        let changelog_path = temp_dir.path().join("CHANGELOG.md");
+
+        let version = Version::parse("0.4.0").unwrap();
+        let commits = vec!["feat: drop legacy endpoint (BREAKING CHANGE: removed v1)".to_string()];
+
+        generate_changelog_entry_at_path(&version, &commits, &changelog_path).unwrap();
+
+        let content = fs::read_to_string(&changelog_path).unwrap();
+
+        assert!(content.contains("### Changed"));
+        assert!(
+            content.contains("**BREAKING:** drop legacy endpoint (BREAKING CHANGE: removed v1)")
+        );
     }
 
     #[test]
