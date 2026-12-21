@@ -6,114 +6,43 @@ Defines stable text and JSON output contracts for integrating grubble with autom
 
 ## Requirements
 
-### Requirement: --output flag controls output format
-The `grubble` CLI SHALL accept an `--output` flag with values `text` (default) and `json`. The flag applies to bump, `--bump-type`, `--raw`, and `--release-from-pr` modes. When `--output` is set to any value other than `text` or `json`, the program SHALL exit with a non-zero code and a clear error.
+### Requirement: Output format flag applies to v6 subcommands
+The `grubble` CLI SHALL accept `--output` with values `text` (default) and `json` on `bump`, `preview`, and `release-from-pr`. Any other value SHALL exit non-zero with a clear error message naming valid values.
 
-#### Scenario: Default text output
-- **WHEN** `grubble --bump-type` runs without `--output`
+#### Scenario: Default text output on preview
+- **WHEN** `grubble preview` runs without `--output`
 - **THEN** the output format SHALL be `text`
-- **AND** the program SHALL print `major`, `minor`, `patch`, or `none` to stdout
-
-#### Scenario: Explicit text output
-- **WHEN** `grubble --bump-type --output text` runs
-- **THEN** the program SHALL print `major`, `minor`, `patch`, or `none` to stdout
+- **AND** clamping explanations (if any) SHALL be written to stderr
 
 #### Scenario: Invalid output value
-- **WHEN** `grubble --bump-type --output yaml` runs
+- **WHEN** `grubble preview --output yaml` runs
 - **THEN** the program SHALL exit with a non-zero code
 - **AND** a clear error message naming the valid values SHALL be written to stderr
 
-### Requirement: --bump-type --output json schema
-The `grubble --bump-type --output json` mode SHALL write a single JSON object to stdout with the following structure:
-```json
-{
-  "bump_type": "major | minor | patch | none",
-  "current_version": "<string>",
-  "triggering_commits": ["<string>"],
-  "unknown_commits": ["<string>"]
-}
-```
-
-The JSON object MUST be the only content written to stdout in this mode.
-
-#### Scenario: JSON output for a minor bump
-- **WHEN** `grubble --bump-type --output json` runs against a repo with a `feat:` commit
-- **THEN** stdout SHALL contain a single JSON object
-- **AND** `bump_type` SHALL be `"minor"`
-- **AND** `current_version` SHALL be the parsed current version string
-- **AND** `triggering_commits` SHALL be a non-empty array containing the triggering commit
-- **AND** `unknown_commits` SHALL be an empty array or absent
-
-#### Scenario: JSON output for no bump
-- **WHEN** `grubble --bump-type --output json` runs with no triggering commits
-- **THEN** stdout SHALL contain a single JSON object
-- **AND** `bump_type` SHALL be `"none"`
-- **AND** `current_version` SHALL be the parsed current version string
-- **AND** `triggering_commits` SHALL be an empty array
-- **AND** `unknown_commits` SHALL contain any unrecognized commit messages
-
-#### Scenario: JSON output for a major bump
-- **WHEN** `grubble --bump-type --output json` runs against a repo with a `feat!:` commit
-- **THEN** stdout SHALL contain a single JSON object
-- **AND** `bump_type` SHALL be `"major"`
-
-### Requirement: --raw --output json schema
-The `grubble --raw --output json` mode SHALL write a single JSON object to stdout with the following structure:
-```json
-{
-  "version": "<string>",
-  "previous_version": "<string>",
-  "bump_type": "major | minor | patch | none",
-  "preset": "<string>"
-}
-```
-
-`version` is the predicted version, `previous_version` is the version the bump would start from, and `bump_type` is the bump that produces `version`. When no bump is needed, `version` and `previous_version` are both the current version and `bump_type` is `"none"`.
-
-The JSON object MUST be the only content written to stdout in this mode.
-
-#### Scenario: JSON raw output
-- **WHEN** `grubble --raw --output json --preset rust` runs in a directory with `Cargo.toml` containing `version = "1.2.3"`
-- **THEN** stdout SHALL contain a single JSON object
-- **AND** `version` SHALL be `"1.2.3"`
-- **AND** `preset` SHALL be `"rust"`
-
-#### Scenario: JSON raw output with default preset
-- **WHEN** `grubble --raw --output json` runs in a git repo with a `v1.2.3` tag and no `--preset`
-- **THEN** stdout SHALL contain a single JSON object
-- **AND** `version` SHALL be `"1.2.3"`
-- **AND** `preset` SHALL be `"git"`
-
-#### Scenario: JSON raw output with a pending bump
-- **WHEN** `grubble --raw --output json` runs in a git repo with a `v1.0.0` tag followed by a `fix:` commit
-- **THEN** `version` SHALL be `"1.0.1"`
-- **AND** `previous_version` SHALL be `"1.0.0"`
-- **AND** `bump_type` SHALL be `"patch"`
-
-### Requirement: JSON output supports normal bump and dry-run modes
-The `grubble` CLI SHALL accept `--output json` in normal bump and dry-run modes. A successful version bump SHALL emit a JSON object containing the written or predicted version, the version it was bumped from, and the bump type:
-```json
-{
-  "version": "<string>",
-  "previous_version": "<string>",
-  "bump_type": "major | minor | patch"
-}
-```
-A successful dry-run bump SHALL emit the `--raw` schema. A successful no-op SHALL exit 0 without emitting a JSON payload. Informational messages SHALL remain off stdout when JSON output is requested.
+### Requirement: bump --output json schema includes detected_bump_type
+A successful `grubble bump --output json` SHALL emit a single JSON object containing `version`, `previous_version`, effective `bump_type`, and unadjusted `detected_bump_type`. A clean `bump` no-op SHALL exit `0` without emitting a JSON payload. Informational messages SHALL stay off stdout.
 
 #### Scenario: JSON output with a normal bump
-- **WHEN** `grubble --output json` runs and a version bump is performed
-- **THEN** stdout SHALL contain a single JSON object with the written version
-- **AND** `previous_version` SHALL be the version the bump started from
-- **AND** `bump_type` SHALL be the bump that was applied
+- **WHEN** `grubble bump --output json` runs and a version bump is performed
+- **THEN** stdout SHALL contain a single JSON object with `version`, `previous_version`, `bump_type`, and `detected_bump_type`
 - **AND** the process SHALL exit with code 0
 
+#### Scenario: JSON output with a clamped 0.x.x bump
+- **WHEN** `grubble bump --output json` runs on `0.3.2` with a `feat!:` commit and `allowMajorOnZero` is `false`
+- **THEN** stdout SHALL contain `"version": "0.4.0"`, `"previous_version": "0.3.2"`, `"bump_type": "minor"`, and `"detected_bump_type": "major"`
+
 #### Scenario: JSON output with a normal no-op
-- **WHEN** `grubble --output json` runs and no version bump is needed
+- **WHEN** `grubble bump --output json` runs and no version bump is needed
 - **THEN** the process SHALL exit with code 0
 - **AND** stdout SHALL contain no JSON payload
 
-#### Scenario: JSON output with a dry-run no-op
-- **WHEN** `grubble --dry-run --output json` runs and no version bump is needed
-- **THEN** the process SHALL exit with code 0
-- **AND** stdout SHALL contain no JSON payload
+### Requirement: preview --output json schema includes detected_bump_type
+`grubble preview --output json` SHALL emit a single JSON object containing `version`, `previous_version`, effective `bump_type`, unadjusted `detected_bump_type`, `preset`, `triggering_commits`, and `unknown_commits`. Informational messages SHALL stay off stdout.
+
+#### Scenario: JSON output on preview with no bump
+- **WHEN** `grubble preview --output json` runs with no triggering commits
+- **THEN** stdout SHALL contain a single JSON object where `version` equals `previous_version`, `bump_type` is `"none"`, `detected_bump_type` is `"none"`, and `triggering_commits` is empty
+
+#### Scenario: JSON output on preview with clamped breaking change
+- **WHEN** `grubble preview --output json` runs on `0.3.2` with a `feat!:` commit and `allowMajorOnZero` is `false`
+- **THEN** stdout SHALL contain `"version": "0.4.0"`, `"previous_version": "0.3.2"`, `"bump_type": "minor"`, and `"detected_bump_type": "major"`
