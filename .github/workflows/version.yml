@@ -169,9 +169,10 @@ jobs:
         fi
 
         # Create the v<version> tag on the merge commit.
+        # Use singular `git/ref/` (exact match), not plural `git/refs/` (prefix match).
         RELEASED=false
-        if gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
-          EXISTING_TAG_OBJ=$(gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG_NAME}")
+        if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}" >/dev/null 2>&1; then
+          EXISTING_TAG_OBJ=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG_NAME}")
           EXISTING_TAG_SHA=$(echo "$EXISTING_TAG_OBJ" | jq -r '.object.sha')
           EXISTING_TYPE=$(echo "$EXISTING_TAG_OBJ" | jq -r '.object.type')
           if [ "$EXISTING_TYPE" = "tag" ]; then
@@ -201,7 +202,8 @@ jobs:
         fi
 
         # Update the v<major> floating tag to the same merge commit.
-        if gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/${MAJOR_TAG}" >/dev/null 2>&1; then
+        # Use singular `git/ref/` (exact match) so `v6` does not prefix-match `v6.0.0`.
+        if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${MAJOR_TAG}" >/dev/null 2>&1; then
           echo "Updating floating tag ${MAJOR_TAG} to ${MERGE_SHA}"
           gh api \
             --method PATCH \
@@ -313,9 +315,10 @@ jobs:
         # Read the CHANGELOG entry to use as the PR body.
         CHANGELOG_BODY=$(./target/release/grubble changelog latest || echo "")
 
-        if gh pr view "${BRANCH}" >/dev/null 2>&1; then
-          echo "PR already exists for ${BRANCH}; the workflow-owned branch was refreshed with --force-with-lease."
-          gh pr edit "${BRANCH}" \
+        EXISTING_PR=$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')
+        if [ -n "${EXISTING_PR}" ]; then
+          echo "PR #${EXISTING_PR} already exists for ${BRANCH}; the workflow-owned branch was refreshed with --force-with-lease."
+          gh pr edit "${EXISTING_PR}" \
             --title "Release v${VERSION}" \
             --body "${CHANGELOG_BODY}"
         else
