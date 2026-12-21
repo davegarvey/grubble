@@ -101,7 +101,7 @@ fn setup_test_repo() -> (TempDir, Command) {
 fn test_bump_type_no_commits() {
     let (_dir, mut cmd) = setup_test_repo();
 
-    cmd.arg("--bump-type");
+    cmd.args(["preview", "--field", "bump-type"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -120,7 +120,7 @@ fn test_bump_type_patch() {
         .output()
         .expect("Failed to create fix commit");
 
-    cmd.arg("--bump-type");
+    cmd.args(["preview", "--field", "bump-type"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -139,7 +139,7 @@ fn test_bump_type_minor() {
         .output()
         .expect("Failed to create feat commit");
 
-    cmd.arg("--bump-type");
+    cmd.args(["preview", "--field", "bump-type"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -158,7 +158,7 @@ fn test_bump_type_major() {
         .output()
         .expect("Failed to create breaking commit");
 
-    cmd.arg("--bump-type");
+    cmd.args(["preview", "--field", "bump-type"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -184,7 +184,7 @@ fn test_bump_type_no_tag_scans_all_commits() {
         .output()
         .expect("Failed to create feat commit");
 
-    cmd.arg("--bump-type");
+    cmd.args(["preview", "--field", "bump-type"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -210,9 +210,13 @@ fn test_initial_version_bump_type_patch() {
         .output()
         .expect("Failed to create fix commit");
 
-    cmd.arg("--initial-version");
-    cmd.arg("0.1.0");
-    cmd.arg("--bump-type");
+    cmd.args([
+        "preview",
+        "--initial-version",
+        "0.1.0",
+        "--field",
+        "bump-type",
+    ]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -238,9 +242,13 @@ fn test_initial_version_bump_type_minor() {
         .output()
         .expect("Failed to create feat commit");
 
-    cmd.arg("--initial-version");
-    cmd.arg("0.2.0");
-    cmd.arg("--bump-type");
+    cmd.args([
+        "preview",
+        "--initial-version",
+        "0.2.0",
+        "--field",
+        "bump-type",
+    ]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -266,9 +274,7 @@ fn test_initial_version_normal_bump_creates_tag() {
         .output()
         .expect("Failed to create fix commit");
 
-    cmd.arg("--initial-version");
-    cmd.arg("0.1.0");
-    cmd.arg("--tag");
+    cmd.args(["bump", "--initial-version", "0.1.0", "--tag"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -294,15 +300,19 @@ fn test_initial_version_errors_when_tag_exists() {
     let (_dir, mut cmd) = setup_test_repo();
 
     // Tag v1.0.0 exists (from setup_test_repo)
-    cmd.arg("--initial-version");
-    cmd.arg("0.1.0");
-    cmd.arg("--bump-type");
+    cmd.args([
+        "preview",
+        "--initial-version",
+        "0.1.0",
+        "--field",
+        "bump-type",
+    ]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_ne!(output.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("v1.0.0"));
-    assert!(stderr.contains("--release-version"));
+    assert!(stderr.contains("bump --version"));
 }
 
 #[test]
@@ -323,9 +333,13 @@ fn test_initial_version_with_raw() {
         .output()
         .expect("Failed to create feat commit");
 
-    cmd.arg("--initial-version");
-    cmd.arg("0.1.0");
-    cmd.arg("--raw");
+    cmd.args([
+        "preview",
+        "--initial-version",
+        "0.1.0",
+        "--field",
+        "version",
+    ]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -337,9 +351,13 @@ fn test_initial_version_with_raw() {
 fn test_initial_version_invalid_semver() {
     let (_dir, mut cmd) = setup_test_repo();
 
-    cmd.arg("--initial-version");
-    cmd.arg("not-a-version");
-    cmd.arg("--bump-type");
+    cmd.args([
+        "preview",
+        "--initial-version",
+        "not-a-version",
+        "--field",
+        "bump-type",
+    ]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_ne!(output.status.code(), Some(0));
@@ -359,7 +377,7 @@ fn test_no_tag_proceeds_normally() {
         .expect("Failed to delete tag");
 
     // No --initial-version, no tag — grubble scans all commits, bumps from 0.0.0
-    cmd.arg("--bump-type");
+    cmd.args(["preview", "--field", "bump-type"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert!(output.status.success());
@@ -372,7 +390,7 @@ fn test_no_tag_proceeds_normally() {
 fn test_dry_run_no_bump_exit_code() {
     let (_dir, mut cmd) = setup_test_repo();
 
-    cmd.arg("--dry-run");
+    cmd.arg("preview");
     let output = cmd.output().expect("Failed to run grubble");
 
     // Exit code 0 when no bump needed (success is no-op)
@@ -390,7 +408,7 @@ fn test_dry_run_bump_needed_exit_code() {
         .output()
         .expect("Failed to create fix commit");
 
-    cmd.arg("--dry-run");
+    cmd.arg("preview");
     let output = cmd.output().expect("Failed to run grubble");
 
     // Exit code 0 when bump is needed
@@ -415,7 +433,7 @@ fn test_dry_run_does_not_modify_files() {
     )
     .unwrap();
 
-    cmd.arg("--dry-run");
+    cmd.arg("preview");
     cmd.arg("--preset");
     cmd.arg("rust");
     let output = cmd.output().expect("Failed to run grubble");
@@ -438,7 +456,7 @@ fn test_dry_run_does_not_create_tags() {
         .output()
         .expect("Failed to create fix commit");
 
-    cmd.arg("--dry-run");
+    cmd.arg("preview");
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_eq!(output.status.code(), Some(0));
@@ -471,7 +489,7 @@ fn test_dry_run_verbose_output() {
         .output()
         .expect("Failed to create feat commit");
 
-    cmd.arg("--dry-run");
+    cmd.arg("preview");
     let output = cmd.output().expect("Failed to run grubble");
 
     // Log messages now go to stderr so stdout stays clean for --output json
@@ -486,6 +504,7 @@ fn test_normal_run_no_bump_exit_code() {
     let (_dir, mut cmd) = setup_test_repo();
 
     // Default preset is git; no commits since v1.0.0 -> no bump needed
+    cmd.arg("bump");
     let output = cmd.output().expect("Failed to run grubble");
 
     // v5 contract: success (including no-op) exits 0
@@ -506,7 +525,7 @@ fn test_raw_no_further_bump_exit_code() {
     )
     .unwrap();
 
-    cmd.arg("--raw");
+    cmd.args(["preview", "--field", "version"]);
     cmd.arg("--preset");
     cmd.arg("rust");
     let output = cmd.output().expect("Failed to run grubble");
@@ -522,6 +541,7 @@ fn test_error_exit_code() {
     let (dir, mut cmd) = setup_test_repo();
 
     // No Cargo.toml and no package.json anywhere; rust preset must fail
+    cmd.arg("bump");
     cmd.arg("--preset");
     cmd.arg("rust");
     // Avoid the "syncing package version" path; just request a bump that requires reading Cargo.toml
@@ -554,7 +574,7 @@ fn test_raw_with_rust_preset_reads_cargo_toml() {
     )
     .unwrap();
 
-    cmd.arg("--raw");
+    cmd.args(["preview", "--field", "version"]);
     cmd.arg("--preset");
     cmd.arg("rust");
     let output = cmd.output().expect("Failed to run grubble");
@@ -576,7 +596,7 @@ fn test_raw_with_node_preset_reads_package_json() {
     )
     .unwrap();
 
-    cmd.arg("--raw");
+    cmd.args(["preview", "--field", "version"]);
     cmd.arg("--preset");
     cmd.arg("node");
     let output = cmd.output().expect("Failed to run grubble");
@@ -603,6 +623,7 @@ fn test_node_preset_preserves_key_order_and_updates_lockfile_root() {
         .output()
         .expect("Failed to create feat commit");
 
+    cmd.arg("bump");
     cmd.arg("--preset");
     cmd.arg("node");
     cmd.arg("--package-files");
@@ -643,6 +664,7 @@ fn test_node_preset_preserves_tab_indent_and_crlf() {
         .output()
         .expect("Failed to create fix commit");
 
+    cmd.arg("bump");
     cmd.arg("--preset");
     cmd.arg("node");
     let output = cmd.output().expect("Failed to run grubble");
@@ -662,7 +684,7 @@ fn test_raw_with_git_preset_unchanged() {
     // Regression guard: --raw --preset git must still read from git tags
     let (_dir, mut cmd) = setup_test_repo();
 
-    cmd.arg("--raw");
+    cmd.args(["preview", "--field", "version"]);
     cmd.arg("--preset");
     cmd.arg("git");
     let output = cmd.output().expect("Failed to run grubble");
@@ -683,9 +705,7 @@ fn test_bump_type_json_output() {
         .output()
         .expect("Failed to create feat commit");
 
-    cmd.arg("--bump-type");
-    cmd.arg("--output");
-    cmd.arg("json");
+    cmd.args(["preview", "--output", "json"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_eq!(output.status.code(), Some(0));
@@ -695,7 +715,8 @@ fn test_bump_type_json_output() {
         .unwrap_or_else(|e| panic!("stdout is not valid JSON '{}': {}", stdout, e));
 
     assert_eq!(parsed["bump_type"], "minor");
-    assert!(parsed["current_version"].is_string());
+    assert_eq!(parsed["detected_bump_type"], "minor");
+    assert!(parsed["previous_version"].is_string());
     assert!(parsed["triggering_commits"].is_array());
     assert!(parsed["unknown_commits"].is_array());
 }
@@ -710,11 +731,7 @@ fn test_raw_json_output() {
     )
     .unwrap();
 
-    cmd.arg("--raw");
-    cmd.arg("--preset");
-    cmd.arg("rust");
-    cmd.arg("--output");
-    cmd.arg("json");
+    cmd.args(["preview", "--preset", "rust", "--output", "json"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_eq!(output.status.code(), Some(0));
@@ -731,28 +748,25 @@ fn test_raw_json_output() {
 fn test_json_output_invalid_with_dry_run() {
     let (_dir, mut cmd) = setup_test_repo();
 
-    cmd.arg("--dry-run");
-    cmd.arg("--output");
-    cmd.arg("json");
+    cmd.args(["preview", "--output", "json"]);
     let output = cmd.output().expect("Failed to run grubble");
 
-    // --dry-run forces --raw internally. With no commits since the tag,
-    // grubble exits early (no bump) with exit 0 and no JSON on stdout.
+    // preview --output json always emits a valid JSON payload even with no bump.
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.is_empty(),
-        "expected no output for no-bump dry-run, got: {}",
-        stdout
-    );
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON '{}': {}", stdout, e));
+    assert_eq!(parsed["bump_type"], "none");
+    assert_eq!(parsed["detected_bump_type"], "none");
+    assert_eq!(parsed["version"], "1.0.0");
+    assert_eq!(parsed["previous_version"], "1.0.0");
 }
 
 #[test]
 fn test_json_output_normal_run_no_bump() {
     let (_dir, mut cmd) = setup_test_repo();
 
-    cmd.arg("--output");
-    cmd.arg("json");
+    cmd.args(["bump", "--output", "json"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     // No commits since tag, so no bump. Exit 0, no JSON output.
@@ -775,7 +789,7 @@ fn test_json_output_normal_run_reports_previous_version_and_bump_type() {
         .output()
         .expect("Failed to create feat commit");
 
-    cmd.args(["--tag", "--output", "json"]);
+    cmd.args(["bump", "--tag", "--output", "json"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_eq!(output.status.code(), Some(0));
@@ -799,7 +813,7 @@ fn test_raw_json_output_reports_previous_version_and_bump_type() {
         .output()
         .expect("Failed to create fix commit");
 
-    cmd.args(["--raw", "--output", "json"]);
+    cmd.args(["preview", "--output", "json"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_eq!(output.status.code(), Some(0));
@@ -832,6 +846,7 @@ fn test_file_ahead_of_tag_fails() {
     )
     .unwrap();
 
+    cmd.arg("bump");
     cmd.arg("--preset");
     cmd.arg("rust");
     let output = cmd.output().expect("Failed to run grubble");
@@ -877,6 +892,7 @@ fn test_file_behind_tag_syncs() {
         .output()
         .expect("Failed to create fix commit");
 
+    cmd.arg("bump");
     cmd.arg("--preset");
     cmd.arg("rust");
     let output = cmd.output().expect("Failed to run grubble");
@@ -906,7 +922,7 @@ fn test_file_ahead_of_tag_succeeds_in_raw_mode() {
     )
     .unwrap();
 
-    cmd.arg("--raw");
+    cmd.args(["preview", "--field", "version"]);
     cmd.arg("--preset");
     cmd.arg("rust");
     let output = cmd.output().expect("Failed to run grubble");
@@ -927,7 +943,7 @@ fn test_raw_with_python_preset_reads_pyproject_toml() {
     )
     .unwrap();
 
-    cmd.arg("--raw");
+    cmd.args(["preview", "--field", "version"]);
     cmd.arg("--preset");
     cmd.arg("python");
     let output = cmd.output().expect("Failed to run grubble");
@@ -954,7 +970,7 @@ fn test_raw_with_python_preset_reads_version_constant() {
     )
     .unwrap();
 
-    cmd.arg("--raw");
+    cmd.args(["preview", "--field", "version"]);
     cmd.arg("--preset");
     cmd.arg("python");
     cmd.arg("--package-files");
@@ -991,7 +1007,7 @@ fn test_raw_with_python_preset_reads_configured_package_files_array() {
     )
     .unwrap();
 
-    cmd.arg("--raw");
+    cmd.args(["preview", "--field", "version"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_eq!(
@@ -1015,7 +1031,7 @@ fn test_validate_config_reports_invalid_json() {
     )
     .unwrap();
 
-    cmd.arg("--validate-config");
+    cmd.args(["config", "validate"]);
     let output = cmd.output().expect("Failed to run grubble");
 
     assert_eq!(output.status.code(), Some(1));
@@ -1049,6 +1065,7 @@ fn test_python_preset_bumps_pyproject_and_constant() {
         .output()
         .expect("Failed to create fix commit");
 
+    cmd.arg("bump");
     cmd.arg("--preset");
     cmd.arg("python");
     cmd.arg("--package-files");
@@ -1117,6 +1134,7 @@ fn test_python_file_behind_tag_syncs() {
         .output()
         .expect("Failed to create fix commit");
 
+    cmd.arg("bump");
     cmd.arg("--preset");
     cmd.arg("python");
     let output = cmd.output().expect("Failed to run grubble");
@@ -1150,6 +1168,7 @@ fn test_python_file_ahead_of_tag_fails() {
     )
     .unwrap();
 
+    cmd.arg("bump");
     cmd.arg("--preset");
     cmd.arg("python");
     let output = cmd.output().expect("Failed to run grubble");
@@ -1224,6 +1243,7 @@ fn setup_test_repo_with_remote() -> (TempDir, TempDir, Command) {
 fn test_force_push_requires_git_branch() {
     let (_dir, mut cmd) = setup_test_repo();
 
+    cmd.arg("bump");
     cmd.arg("--force-push");
     cmd.arg("--push");
     let output = cmd.output().expect("Failed to run grubble");
@@ -1249,6 +1269,7 @@ fn test_force_push_without_push_succeeds_arg_layer() {
         .output()
         .expect("Failed to create fix commit");
 
+    cmd.arg("bump");
     cmd.arg("--force-push");
     cmd.arg("--git-branch");
     cmd.arg("release/v9.9.9");
@@ -1268,6 +1289,7 @@ fn test_push_to_branch() {
         .output()
         .expect("Failed to create feat commit");
 
+    cmd.arg("bump");
     cmd.arg("--push");
     cmd.arg("--tag");
     cmd.arg("--git-branch");
@@ -1339,6 +1361,7 @@ fn test_push_to_branch_with_force_tags() {
         .output()
         .expect("Failed to create feat commit");
 
+    cmd.arg("bump");
     cmd.arg("--push");
     cmd.arg("--tag");
     cmd.arg("--update-minor-tag");
@@ -1415,10 +1438,10 @@ fn test_runs_do_not_change_local_git_identity() {
     let (dir, _) = setup_node_repo_with_fix();
 
     for args in [
-        vec!["--bump-type"],
-        vec!["--dry-run"],
-        vec!["--raw"],
-        vec!["--preset", "node"],
+        vec!["preview", "--field", "bump-type"],
+        vec!["preview"],
+        vec!["preview", "--field", "version"],
+        vec!["bump", "--preset", "node"],
     ] {
         let output = Command::new(get_grubble_bin())
             .args(&args)
@@ -1455,6 +1478,7 @@ fn test_explicit_git_identity_applies_without_changing_config() {
     let (dir, mut cmd) = setup_node_repo_with_fix();
 
     cmd.args([
+        "bump",
         "--preset",
         "node",
         "--git-user-name",
@@ -1493,7 +1517,7 @@ fn test_default_git_identity_when_none_configured() {
     std::fs::write(&empty_global, "").unwrap();
 
     let output = Command::new(get_grubble_bin())
-        .args(["--preset", "node"])
+        .args(["bump", "--preset", "node"])
         .current_dir(&dir)
         .env("GIT_CONFIG_GLOBAL", &empty_global)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1518,4 +1542,248 @@ fn test_default_git_identity_when_none_configured() {
         git_output(dir.path(), &["config", "--local", "--get", "user.name"]),
         ""
     );
+}
+
+fn setup_zero_major_repo(version: &str) -> (TempDir, Command) {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let path = temp_dir.path();
+
+    Command::new("git")
+        .args(["init", "-b", "main"])
+        .current_dir(path)
+        .output()
+        .expect("Failed to init git repo");
+    Command::new("git")
+        .args(["config", "user.email", "test@test.com"])
+        .current_dir(path)
+        .output()
+        .expect("Failed to set git email");
+    Command::new("git")
+        .args(["config", "user.name", "Test User"])
+        .current_dir(path)
+        .output()
+        .expect("Failed to set git name");
+    Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "chore: initial commit"])
+        .current_dir(path)
+        .output()
+        .expect("Failed to create initial commit");
+    Command::new("git")
+        .args(["tag", &format!("v{}", version)])
+        .current_dir(path)
+        .output()
+        .expect("Failed to create tag");
+
+    let mut cmd = Command::new(get_grubble_bin());
+    cmd.current_dir(path);
+    (temp_dir, cmd)
+}
+
+#[test]
+fn test_zero_major_clamps_breaking_commit_by_default() {
+    let (dir, _) = setup_zero_major_repo("0.3.2");
+    Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "feat!: break api"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+
+    // preview --output json
+    let out = Command::new(get_grubble_bin())
+        .args(["preview", "--output", "json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["previous_version"], "0.3.2");
+    assert_eq!(json["version"], "0.4.0");
+    assert_eq!(json["bump_type"], "minor");
+    assert_eq!(json["detected_bump_type"], "major");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("clamping detected MAJOR bump to MINOR"));
+
+    // preview --field version stays clean on stdout
+    let out = Command::new(get_grubble_bin())
+        .args(["preview", "--field", "version"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0.4.0");
+    assert!(out.stderr.is_empty());
+
+    // preview --field bump-type returns effective bump
+    let out = Command::new(get_grubble_bin())
+        .args(["preview", "--field", "bump-type"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "minor");
+}
+
+#[test]
+fn test_zero_major_opt_out_via_config_and_cli() {
+    let (dir, _) = setup_zero_major_repo("0.3.2");
+    Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "feat!: break api"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+
+    // CLI override
+    let out = Command::new(get_grubble_bin())
+        .args(["preview", "--allow-major-on-zero", "--output", "json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["version"], "1.0.0");
+    assert_eq!(json["bump_type"], "major");
+    assert_eq!(json["detected_bump_type"], "major");
+
+    // Config opt-out
+    std::fs::write(
+        dir.path().join(".versionrc.json"),
+        r#"{ "allowMajorOnZero": true }"#,
+    )
+    .unwrap();
+    let out = Command::new(get_grubble_bin())
+        .args(["preview", "--output", "json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["version"], "1.0.0");
+    assert_eq!(json["bump_type"], "major");
+}
+
+#[test]
+fn test_explicit_promotion_to_v1_and_subsequent_major_bump() {
+    let (dir, _) = setup_zero_major_repo("0.9.4");
+
+    // No new commits, allowMajorOnZero false — explicit promotion still tags v1.0.0
+    let out = Command::new(get_grubble_bin())
+        .args(["bump", "--version", "1.0.0", "--tag", "--output", "json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["version"], "1.0.0");
+    assert_eq!(json["previous_version"], "0.9.4");
+    assert_eq!(
+        git_output(dir.path(), &["tag", "--list", "v1.0.0"]),
+        "v1.0.0"
+    );
+
+    // Subsequent breaking commit advances 1.0.0 -> 2.0.0 without changing config
+    Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "feat!: remove old flag"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let out = Command::new(get_grubble_bin())
+        .args(["preview", "--output", "json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["version"], "2.0.0");
+    assert_eq!(json["bump_type"], "major");
+    assert_eq!(json["detected_bump_type"], "major");
+}
+
+#[test]
+fn test_clamped_release_preserves_breaking_changelog_and_warns_v0_tag() {
+    let (dir, _) = setup_zero_major_repo("0.3.2");
+    std::fs::write(
+        dir.path().join(".versionrc.json"),
+        r#"{ "preset": "git", "changelog": true, "updateMajorTag": true }"#,
+    )
+    .unwrap();
+    Command::new("git")
+        .args([
+            "commit",
+            "--allow-empty",
+            "-m",
+            "feat!: drop legacy endpoint",
+        ])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+
+    let out = Command::new(get_grubble_bin())
+        .args(["bump", "--tag", "--output", "json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["version"], "0.4.0");
+    assert_eq!(json["bump_type"], "minor");
+    assert_eq!(json["detected_bump_type"], "major");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("floating v0 tag"));
+
+    let changelog = std::fs::read_to_string(dir.path().join("CHANGELOG.md")).unwrap();
+    assert!(changelog.contains("**BREAKING:** drop legacy endpoint"));
+}
+
+#[test]
+fn test_git_preset_respects_custom_tag_prefix() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path();
+    Command::new("git")
+        .args(["init", "-b", "main"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.email", "t@t.com"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.name", "T"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "chore: init"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["tag", "release-0.4.0"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "fix: bug"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    std::fs::write(
+        path.join(".versionrc.json"),
+        r#"{ "preset": "git", "tagPrefix": "release-" }"#,
+    )
+    .unwrap();
+
+    let out = Command::new(get_grubble_bin())
+        .args(["preview", "--output", "json"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["previous_version"], "0.4.0");
+    assert_eq!(json["version"], "0.4.1");
+    assert_eq!(json["bump_type"], "patch");
 }

@@ -14,8 +14,9 @@ Grubble reads `.versionrc.json` from the project root. Flags and file values are
 | `push` | `--push` | `false` | Push the commit (and tag) to the remote. |
 | `releaseNotes` | `--release-notes` (`-r`) | `false` | Include release notes in the tag annotation. Requires `tag: true`. |
 | `changelog` | `--changelog` | `false` | Generate or update `CHANGELOG.md`. |
-| `updateMajorTag` | `--update-major-tag` | `false` | Maintain a floating `v4` tag pointing to the latest `v4.x.x`. |
-| `updateMinorTag` | `--update-minor-tag` | `false` | Maintain a floating `v4.1` tag pointing to the latest `v4.1.x`. |
+| `updateMajorTag` | `--update-major-tag` | `false` | Maintain a floating `v6` tag pointing to the latest `v6.x.x`. Warns on `0.x.x` when `allowMajorOnZero` is `false`. |
+| `updateMinorTag` | `--update-minor-tag` | `false` | Maintain a floating `v6.1` tag pointing to the latest `v6.1.x`. |
+| `allowMajorOnZero` | `--allow-major-on-zero` | `false` | Allow detected major bumps to promote `0.x.x` to `1.0.0`. Defaults to `false` so initial-development releases stay in `0.x.x`. |
 | `gitUserName` | `--git-user-name` | git's `user.name`, else `grubble-bot` | Author and committer name for grubble's commits and tags. |
 | `gitUserEmail` | `--git-user-email` | git's `user.email`, else `grubble-bot@noreply.local` | Author and committer email for grubble's commits and tags. |
 | `types` | — | see [Commit Types](#commit-types) | Per-type bump behavior. Valid values: `major`, `minor`, `patch`, `none`. |
@@ -57,7 +58,7 @@ When switching from `git` to a file-based preset, or when a package file is behi
 
 ## Changelog Generation
 
-`grubble --changelog` writes a `CHANGELOG.md` in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format:
+`grubble bump --changelog` writes a `CHANGELOG.md` in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format:
 
 - `feat:` → **Added**
 - `fix:` → **Fixed**
@@ -101,7 +102,25 @@ When `updateMajorTag` is enabled, grubble maintains a lightweight tag that follo
 This is the convention GitHub Actions use, so consumers can reference `uses: owner/repo@v4` and automatically get the latest v4 release.
 
 ```bash
-grubble --tag --push --update-major-tag --update-minor-tag
+grubble bump --tag --push --update-major-tag --update-minor-tag
 ```
 
-These tags are force-pushed. Anyone who has them checked out locally will need to re-fetch. Only enable this if you follow semver strictly — a breaking change bumps the major and consumers pinned to the old `v4` will pick it up.
+These tags are force-pushed. Anyone who has them checked out locally will need to re-fetch. Only enable this if you follow semver strictly — a breaking change bumps the major and consumers pinned to the old `v6` will pick it up. When `updateMajorTag` is enabled on `0.x.x` with `allowMajorOnZero: false`, Grubble warns that the floating `v0` tag moves across breaking changes without altering your tag settings.
+
+## Initial Development (`0.x.x`) and Graduating to `1.0.0`
+
+By default (`"allowMajorOnZero": false`), breaking commits on `0.x.x` clamp to a `minor` bump while preserving breaking-change markers in commits, changelogs, and release notes.
+
+| Current | Detected bump | Default (`allowMajorOnZero: false`) | `allowMajorOnZero: true` |
+| --- | --- | --- | --- |
+| `0.3.2` | `patch` | `0.3.3` | `0.3.3` |
+| `0.3.2` | `minor` | `0.4.0` | `0.4.0` |
+| `0.3.2` | `major` | `0.4.0` | `1.0.0` |
+| `1.3.2` | `major` | `2.0.0` | `2.0.0` |
+
+Two supported routes to `1.0.0`:
+
+1. **Deliberate promotion (recommended):** `grubble bump --version 1.0.0 --tag` (or Action input `release-version: '1.0.0'`). Works regardless of `allowMajorOnZero` and even with no triggering commits.
+2. **Automatic promotion:** Set `"allowMajorOnZero": true` (or `--allow-major-on-zero` / Action input `allow-major-on-zero: 'true'`). Enabling this does not trigger a release until the next detected major bump.
+
+After reaching `1.0.0`, normal major increments (`1.x.x` → `2.0.0`) apply automatically regardless of `allowMajorOnZero`.

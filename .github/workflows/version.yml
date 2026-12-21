@@ -154,7 +154,7 @@ jobs:
         # Use grubble release to resolve the PR to a tag spec. The
         # subcommand validates the PR is merged, parses the version from
         # the head branch, and emits the merge commit SHA.
-        RELEASE_JSON=$(./target/release/grubble --release-from-pr "${PR_NUMBER}" --output json)
+        RELEASE_JSON=$(./target/release/grubble release-from-pr "${PR_NUMBER}" --output json)
         echo "$RELEASE_JSON" | jq .
 
         VERSION=$(echo "$RELEASE_JSON" | jq -r '.version')
@@ -257,7 +257,7 @@ jobs:
         # and exits 0 in all non-error cases. The "current" version is
         # already in Cargo.toml; the "next" version is what would be set
         # if a release happened. If they differ, a release is needed.
-        VERSION_AFTER=$(./target/release/grubble --preset rust --raw --dry-run)
+        VERSION_AFTER=$(./target/release/grubble preview --preset rust --field version)
         if [ -z "$VERSION_AFTER" ]; then
           VERSION_AFTER="$VERSION_BEFORE"
         fi
@@ -292,8 +292,8 @@ jobs:
 
         # Write the exact release version to Cargo.toml, generate CHANGELOG,
         # and commit. No sync logic, no file-vs-tag comparison.
-        RELEASE_JSON=$(./target/release/grubble \
-          --release-version "${VERSION}" \
+        RELEASE_JSON=$(./target/release/grubble bump \
+          --version "${VERSION}" \
           --git-user-name "github-actions[bot]" \
           --git-user-email "41898282+github-actions[bot]@users.noreply.github.com" \
           --preset rust \
@@ -311,7 +311,7 @@ jobs:
         git push origin "${BRANCH}" --force-with-lease
 
         # Read the CHANGELOG entry to use as the PR body.
-        CHANGELOG_BODY=$(./target/release/grubble --changelog-entry || echo "")
+        CHANGELOG_BODY=$(./target/release/grubble changelog latest || echo "")
 
         if gh pr view "${BRANCH}" >/dev/null 2>&1; then
           echo "PR already exists for ${BRANCH}; the workflow-owned branch was refreshed with --force-with-lease."
